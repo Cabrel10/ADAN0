@@ -24,7 +24,7 @@ export default function DecisionGraph() {
         <select aria-label="Past decision" className="bg-panel border border-edge rounded max-w-lg p-1" value={selected?.trace_id||''} onChange={e=>void select(e.target.value)}>
           {selected&&!traces.some(t=>t.trace_id===selected.trace_id)&&<option value={selected.trace_id}>{selected.timestamp} · selected event</option>}
           {traces.map(t=><option key={t.trace_id} value={t.trace_id}>{t.step} · {t.timestamp} · {t.routing_reason_code}</option>)}
-        </select><button className="text-info text-xs" onClick={()=>useNavigatePlaceholder()}>Read-only trace</button>
+        </select><span className="text-info text-xs">Read-only trace</span>
       </div>
       {selected&&<p className="text-xs text-muted" data-testid="selected-trace">trace_id: {selected.trace_id} · Admission: {selected.admission_status} / {selected.admission_reason} · Routing: {selected.routing_status} / {selected.routing_reason_code} · {selected.action_requested} → {selected.action_executed}</p>}
       <p className="text-xs">Technical status: <span style={{color:technicalColor('SUCCESS')}}>green SUCCESS</span> · <span style={{color:technicalColor('SHORT_CIRCUITED')}}>amber SHORT_CIRCUITED</span> · <span style={{color:technicalColor('FAILED')}}>red FAILED</span> · grey NOT_EXECUTED. HOLD is not a software error.</p>
@@ -47,4 +47,3 @@ export default function DecisionGraph() {
     </div>
   </div>;
 }
-function useNavigatePlaceholder() { /* deliberately no command/action path */ }

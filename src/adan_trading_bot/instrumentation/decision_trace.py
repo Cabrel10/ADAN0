@@ -61,13 +61,16 @@ class TraceRecorder:
         self.closed = False
         self.ids = {'decisions':set(), 'events':set(), 'ledger':set()}
         self.errors = []
-        self.ledger_seq = 0; self.prev_hash = '0'*64; self.cash = None
+        self.ledger_seq = 0; self.prev_hash = '0'*64; self.cash = None; self.inventory = {}
         for kind,key in [('decisions','decision_id'),('events','event_id'),('ledger','ledger_entry_id')]:
             for row in iter_rows(self.directory,kind,self.errors):
                 if row[key] in self.ids[kind]: raise ValueError('Existing duplicate ID')
                 self.ids[kind].add(row[key])
                 if kind=='ledger':
                     self.ledger_seq=row['seq']; self.prev_hash=row['hash']; self.cash=row['cash_after']
+                    position=row.get('position_id')
+                    if row['type']=='BUY_FILL':self.inventory[position]=self.inventory.get(position,0)+row['qty']
+                    elif row['type']=='SELL_FILL':self.inventory[position]=self.inventory.get(position,0)-row['qty']
         # Append a separator instead of truncating/replacing an interrupted line.
         for path in self.directory.glob('*.jsonl'):
             if path.is_symlink(): raise ValueError('Symlink journal forbidden')
@@ -152,8 +155,9 @@ class TraceRecorder:
             if hashlib.sha256(source.read_bytes()).hexdigest()!=row['source_sha256']:
                 raise ValueError('Ledger source hash mismatch')
             row.update(run_id=self.run_id,seq=self.ledger_seq+1,prev_hash=self.prev_hash)
-            row['hash']=digest(row)
+            row['hash']='0'*64
             valid=LedgerEntry.model_validate(row).model_dump(mode='json')
+            valid['hash']=digest({k:v for k,v in valid.items() if k!='hash'})
             expected=valid['cash_after'] if self.cash is None and valid['type']=='INIT' else self.cash
             if expected is None: raise ValueError('Ledger must start with observed INIT')
             if valid['type']=='BUY_FILL': expected-=valid['amount_quote']+valid['fee_quote']
@@ -161,9 +165,15 @@ class TraceRecorder:
             elif valid['type']=='FEE': expected-=valid['fee_quote']
             # REALIZED_PNL is informational: proceeds already include PNL.
             if abs(expected-valid['cash_after'])>1e-8: raise ValueError('Cash reconciliation failed')
-            if valid['type']=='SELL_FILL' and not valid['position_id']: raise ValueError('Sell requires owned position reference')
+            position=valid['position_id']
+            if valid['type'] in ('BUY_FILL','SELL_FILL') and (not position or not valid['order_id'] or valid['qty']<=0):
+                raise ValueError('Fill requires order/position references and positive quantity')
+            if valid['type']=='SELL_FILL' and self.inventory.get(position,0)<valid['qty']:
+                raise ValueError('SELL exceeds owned inventory')
             self._append('ledger',valid,'ledger_entry_id')
             self.ledger_seq=valid['seq'];self.prev_hash=valid['hash'];self.cash=valid['cash_after']
+            if valid['type']=='BUY_FILL':self.inventory[position]=self.inventory.get(position,0)+valid['qty']
+            elif valid['type']=='SELL_FILL':self.inventory[position]-=valid['qty']
             return valid
 
     def close_run(self, summary=None):
