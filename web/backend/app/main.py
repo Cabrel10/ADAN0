@@ -84,6 +84,17 @@ app.add_middleware(
 )
 
 
+# Observability additions are read-only; diagnostic server never launches training.
+from .routers.decisions import router as decisions_router
+app.include_router(decisions_router)
+
+@app.middleware("http")
+async def diagnostic_readonly(request, call_next):
+    if os.getenv("ADAN_OBSERVABILITY_READONLY", "1") == "1" and request.method not in ("GET", "HEAD", "OPTIONS"):
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"detail":"Read-only diagnostic server; commands disabled"},status_code=405)
+    return await call_next(request)
+
 @app.get("/api/health", tags=["Health"], summary="Statut du service")
 def health() -> dict:
     return {"status": "ok", "service": "adan0-terminal"}
