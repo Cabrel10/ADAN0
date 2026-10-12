@@ -33,9 +33,11 @@ def main():
         old,new=extract(before),extract(after)
         changes={key:{'before':old.get(key),'after':new.get(key)} for key in sorted(set(old)|set(new)) if old.get(key)!=new.get(key)}
         if changes:
-            diff=git('diff',commit+'^',commit,'--','config/config.yaml')
+            parents=git('rev-list','--parents','-n','1',commit).split()
+            parent=parents[1] if len(parents)>1 else None
+            diff=git('diff',parent,commit,'--','config/config.yaml') if parent else git('show','--format=',commit,'--','config/config.yaml')
             snippets=[v for v in diff.splitlines() if v.startswith(('+','-')) and FIELDS.search(v) and not re.search(r'secret|api.key|password',v,re.I)]
-            history.append({'commit':commit,'parent':git('rev-parse',commit+'^').strip(),'authored_at':date,'subject':subject,
+            history.append({'commit':commit,'parent':parent,'authored_at':date,'subject':subject,
                 'changes':changes,'exact_changed_lines':snippets})
     env_history=git('log','spot-contract-evidence-2026-10-09','--format=%H|%aI|%s','--',
         'src/adan_trading_bot/environment/multi_asset_chunked_env.py','src/adan_trading_bot/environment/reward_calculator.py').splitlines()

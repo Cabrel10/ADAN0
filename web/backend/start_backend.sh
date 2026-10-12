@@ -1,3 +1,8 @@
 #!/bin/bash
-cd /home/ubuntu/webapp/MORNINGSTAR/ADAN0/web/backend
-exec ./.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8770
+set -euo pipefail
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+PYTHON="${ADAN_WEB_PYTHON:-$REPO/../miniconda3/envs/trading_env/bin/python}"
+export PYTHONPATH="$REPO/src:$REPO/web/backend${PYTHONPATH:+:$PYTHONPATH}"
+export ADAN_OBSERVABILITY_READONLY=1
+cd "$REPO"
+exec "$PYTHON" -m uvicorn app.main:app --host 127.0.0.1 --port "${ADAN_WEB_PORT:-8770}"
