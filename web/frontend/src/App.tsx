@@ -11,9 +11,16 @@ import Paper from "./tabs/Paper";
 import Soon from "./tabs/Soon";
 import { usePoll } from "./usePoll";
 import { api } from "./api";
+import { TraceProvider } from "./TraceContext";
+import DecisionGraph from "./tabs/DecisionGraph";
+import EventStream from "./tabs/EventStream";
+import FinancialFlow from "./tabs/FinancialFlow";
 
 const TABS = [
   "Dashboard",
+  "Decision Graph",
+  "Event Stream",
+  "Financial Flow",
   "Training",
   "Trades",
   "Metrics",
@@ -35,7 +42,7 @@ export default function App() {
   const danger = collapse?.level === "critical";
 
   return (
-    <div className="min-h-screen flex flex-col">
+    <TraceProvider navigate={view=>setTab(view)}><div className="min-h-screen flex flex-col">
       <header className="border-b border-edge bg-panel/80 backdrop-blur sticky top-0 z-20">
         <div className="px-4 py-3 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -91,6 +98,9 @@ export default function App() {
 
       <main className="flex-1 p-4 max-w-[1500px] w-full mx-auto">
         {tab === "Dashboard" && <Dashboard />}
+        {tab === "Decision Graph" && <DecisionGraph />}
+        {tab === "Event Stream" && <EventStream />}
+        {tab === "Financial Flow" && <FinancialFlow />}
         {tab === "Training" && <Training />}
         {tab === "Trades" && <TradeViz />}
         {tab === "Metrics" && <Metrics />}
@@ -119,6 +129,6 @@ export default function App() {
         <span>ADAN0 v2 — Arène Guidée par le Futur</span>
         <span>frais verrouillés 0.5% · données réelles</span>
       </footer>
-    </div>
+    </div></TraceProvider>
   );
 }
