@@ -206,8 +206,9 @@ def main():
 
     registry = get_feature_registry(); contract = FeatureAvailabilityContract(registry)
     layout = build_layout(contract.eligible_names(), contract)
-    raw = pd.read_parquet(PARQUET, columns=['open', 'high', 'low', 'close', 'volume'])
-    graph_window = raw[(raw.index >= '2017-08-18') & (raw.index < '2017-08-21')].iloc[:600]
+    raw = pd.read_parquet(PARQUET, columns=['open', 'high', 'low', 'close', 'volume'],
+        filters=[('timestamp', '>=', pd.Timestamp('2017-08-18')), ('timestamp', '<', pd.Timestamp('2017-08-21'))])
+    graph_window = raw.iloc[:600]
     graph = RelationGraph(registry).qualify_on_raw_train(graph_window, contract)
     tr_t, tr, tr_m = load_split(args.train, layout); va_t, va, va_m = load_split(args.val, layout)
     if tr_m['split'] != 'train' or va_m['split'] != 'val': raise ValueError('Split manifest mismatch')
