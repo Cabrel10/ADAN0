@@ -96,7 +96,7 @@ def prepare():
             dest=target/f'{tf}.parquet'
             if not dest.exists():
                 # Arrow predicate pushdown: do not load the later VAL-era rows.
-                df=pd.read_parquet(source,filters=[('__index_level_0__','>=',pd.Timestamp('2021-08-01')),('__index_level_0__','<',pd.Timestamp('2021-10-01'))])
+                df=pd.read_parquet(source,filters=[('timestamp','>=',pd.Timestamp('2021-08-01')),('timestamp','<',pd.Timestamp('2021-10-01'))])
                 if df.empty or df.index.max()>=pd.Timestamp('2022-01-01'):
                     raise ValueError('Explicit historical TRAIN source unavailable')
                 df.to_parquet(dest,index=True)
