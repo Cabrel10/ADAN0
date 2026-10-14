@@ -184,6 +184,7 @@ def main():
     ap.add_argument('--out', default='models/plan_system_one'); ap.add_argument('--resume', action='store_true')
     ap.add_argument('--seed', type=int, default=1729); ap.add_argument('--max-cpu-steps', type=int, default=10000)
     ap.add_argument('--require-cuda', action='store_true'); ap.add_argument('--amp', action='store_true')
+    ap.add_argument('--early-stopping-evals',type=int,default=0,help='Zero disables; consecutive unimproved VAL evaluations')
     args = ap.parse_args()
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     if args.require_cuda and device.type != 'cuda': raise SystemExit('CUDA required but unavailable')
@@ -229,6 +230,8 @@ def main():
               'steps_unit': 'optimizer_updates_not_unique_examples', 'experiment_500k_authorized': False,
               'params': sum(p.numel() for p in params), 'train_plans': len(tr['outcome']), 'val_plans': len(va['outcome'])}
     step, best, history = 0, float('inf'), []
+    bad_evals=0
+    generator = torch.Generator().manual_seed(args.seed)
     last = out / 'last.pt'
     if args.resume and last.exists():
         ck = torch.load(last, map_location=device, weights_only=False)
@@ -237,7 +240,15 @@ def main():
         perception.load_state_dict(ck['perception']); core.load_state_dict(ck['core'])
         opt.load_state_dict(ck['optimizer']); sched.load_state_dict(ck['scheduler'])
         step, best, history = ck['step'], ck['best'], ck['history']
-        torch.set_rng_state(ck['rng_cpu']); np.random.set_state(ck['rng_np']); random.setstate(ck['rng_py'])
+        torch.set_rng_state(ck['rng_cpu'].cpu()); np.random.set_state(ck['rng_np']); random.setstate(ck['rng_py'])
+        norm=Standardizer(state=ck['standardizer'])
+        bad_evals=ck.get('bad_evals',0)
+        if 'generator_state' in ck: generator.set_state(ck['generator_state'].cpu())
+        else:
+            # Reproduce sampling of older checkpoints, never seed+step and claim exact resume.
+            for _ in range(step): torch.randint(0,len(tr['outcome']),(ck['config']['batch'],),generator=generator)
+        if 'grad_scaler' in ck:scaler.load_state_dict(ck['grad_scaler'])
+        if device.type=='cuda' and ck.get('rng_cuda'):torch.cuda.set_rng_state_all(ck['rng_cuda'])
     baseline = prior_baseline(tr, va)
     print(json.dumps({'config': config, 'val_prior_baseline': baseline}, indent=2, default=str), flush=True)
 
@@ -245,9 +256,10 @@ def main():
         torch.save({'perception': perception.state_dict(), 'core': core.state_dict(), 'optimizer': opt.state_dict(),
                     'scheduler': sched.state_dict(), 'step': step, 'best': best, 'history': history, 'config': config,
                     'standardizer': norm.state(), 'layout_names': list(layout.names), 'rng_cpu': torch.get_rng_state(),
-                    'rng_np': np.random.get_state(), 'rng_py': random.getstate(), **(extra or {})}, path)
+                    'rng_np': np.random.get_state(), 'rng_py': random.getstate(),
+                    'generator_state':generator.get_state(),'grad_scaler':scaler.state_dict(),'bad_evals':bad_evals,
+                    'rng_cuda':torch.cuda.get_rng_state_all() if device.type=='cuda' else None, **(extra or {})}, path)
 
-    generator = torch.Generator().manual_seed(args.seed + step)
     n = len(tr['outcome']); t0 = time.time(); t_last = t0
     if device.type == 'cuda': torch.cuda.reset_peak_memory_stats()
     while step < args.steps:
@@ -258,7 +270,9 @@ def main():
         loss, parts = plan_losses({k: v.float() for k, v in logits.items()}, y)
         if not torch.isfinite(loss): raise SystemExit(f'Nonfinite loss at step {step}')
         opt.zero_grad(set_to_none=True); scaler.scale(loss).backward(); scaler.unscale_(opt)
-        grad = float(torch.nn.utils.clip_grad_norm_(params, 1.0)); scaler.step(opt); scaler.update(); sched.step(); step += 1
+        grad = float(torch.nn.utils.clip_grad_norm_(params, 1.0))
+        if not math.isfinite(grad):raise SystemExit(f'Nonfinite gradient at step {step}')
+        scaler.step(opt); scaler.update(); sched.step(); step += 1
         if step % args.eval_every == 0 or step == args.steps:
             metrics, _, _ = evaluate(perception, core, va_t, va, device)
             now = time.time()
@@ -268,9 +282,12 @@ def main():
                       **{f'val_{k}': v for k, v in metrics.items()}}
             t_last = now; history.append(record); print(json.dumps(record), flush=True)
             score = metrics['nll_outcome'] + metrics['nll_win']
-            if score < best: best = score; save(out / 'best.pt')
+            if score < best:
+                best = score;bad_evals=0;save(out / 'best.pt')
+            else:bad_evals+=1
         if step % args.ckpt_every == 0: save(out / f'step_{step}.pt')
         if step % args.eval_every == 0: save(last)
+        if args.early_stopping_evals and bad_evals>=args.early_stopping_evals:break
     save(last)
     best_ck = torch.load(out / 'best.pt', map_location=device, weights_only=False)
     perception.load_state_dict(best_ck['perception']); core.load_state_dict(best_ck['core'])
@@ -280,7 +297,8 @@ def main():
     core.temp_outcome.fill_(t_out); core.temp_win.fill_(t_win); core.calibrated.fill_(True)
     save(out / 'best_calibrated.pt', {'temperatures': {'outcome': t_out, 'win': t_win}})
     beats = {k: calibrated[k] < baseline[k] for k in ('nll_outcome', 'brier_outcome', 'nll_win', 'brier_win')}
-    report = {'config': config, 'steps': step, 'wall_s': time.time() - t0, 'best_val_score': best, 'val_prior_baseline': baseline,
+    train_metrics, _, _ = evaluate(perception,core,tr_t,tr,device,temps=(t_out,t_win))
+    report = {'config': config,'train_metrics':train_metrics,'early_stopped':step<args.steps, 'steps': step, 'wall_s': time.time() - t0, 'best_val_score': best, 'val_prior_baseline': baseline,
               'val_calibrated': calibrated, 'temperatures': {'outcome': t_out, 'win': t_win}, 'beats_prior_baseline': beats,
               'history': history, 'test_evaluated': False,
               'note': 'VAL used for model selection and temperature only. TEST untouched. Temperature != proof of calibration: see ECE.'}
