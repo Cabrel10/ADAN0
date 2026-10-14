@@ -114,7 +114,7 @@ if __name__=='__main__':
             exit_checks[model.predict(named,[],portfolio,exit_requested=True)['reason']]+=1
             for plan_id,score in zip(group.plan_id,out['scores']):predictions.append({'plan_id':plan_id,**score})
         scored=pd.DataFrame(predictions)
-        coherent=(plans.sl_pct>=plans.sl_min_bound)&(plans.sl_pct<=plans.sl_max_bound)&(plans.fees_r<=model.market.fees_r_max+1e-9)
+        coherent=(plans.sl_pct>=plans.sl_min_bound)&(plans.sl_pct<=plans.sl_max_bound)&((plans.fees_rt/plans.sl_pct)<=model.market.fees_r_max+1e-9)
         result['val_recommendations']={'distinct_states':len(actions) and sum(actions.values()),'plans_scored':len(scored),
             'action_counts':dict(actions),'reason_counts':dict(reasons),'flat_exit_refusals':dict(exit_checks),
             'admissible_stop_rows':int(coherent.sum()),'invalid_stop_rows':int((~coherent).sum()),
