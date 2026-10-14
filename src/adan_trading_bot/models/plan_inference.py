@@ -1,0 +1,91 @@
+"""Load the existing trained System One architecture; no trading/order client.
+
+Predictions are not an authorization. Unverified costs block BUY recommendations;
+SELL_EXIT requires observed owned LONG inventory and an explicit exit request.
+"""
+from __future__ import annotations
+import hashlib
+import json
+from pathlib import Path
+import numpy as np
+import pandas as pd
+import torch
+from adan_trading_bot.features.feature_registry import get_feature_registry
+from adan_trading_bot.features.feature_availability_contract import FeatureAvailabilityContract
+from adan_trading_bot.features.relation_graph import RelationGraph
+from adan_trading_bot.models.grouped_perception import build_layout,encode_state,encode_plan,GroupedRelationalPerception
+from adan_trading_bot.models.plan_judgment_core import PlanJudgmentCore
+from adan_trading_bot.offline.train_plan_system_one import Standardizer
+from adan_trading_bot.offline.labeler_mfe_mae import PARQUET
+from adan_trading_bot.policy.market_contract import load_market_contract
+from adan_trading_bot.policy.risk_engine import load_micro_capital_regime,size_micro_position
+
+class PlanModel:
+    def __init__(self,checkpoint):
+        path=Path(checkpoint).resolve()
+        if not path.is_relative_to(Path('/home/ubuntu/webapp')):raise ValueError('Trusted workspace checkpoint required')
+        self.checkpoint_sha256=hashlib.sha256(path.read_bytes()).hexdigest()
+        self.ck=torch.load(path,map_location='cpu',weights_only=False)
+        self.market=load_market_contract()
+        config=self.ck['config']
+        if config.get('market')!='SPOT' or config.get('market_contract_sha256')!=self.market.sha256():
+            raise ValueError('Checkpoint SPOT contract mismatch (legacy mixed-direction smoke is invalid)')
+        registry_hash=hashlib.sha256(Path('config/feature_registry.json').read_bytes()).hexdigest()
+        if config['registry_sha256']!=registry_hash:raise ValueError('Checkpoint registry hash mismatch')
+        self.contract=FeatureAvailabilityContract(get_feature_registry())
+        self.layout=build_layout(self.ck['layout_names'],self.contract)
+        # Exactly the TRAIN graph window used by the existing trainer. No VAL fit.
+        raw=pd.read_parquet(PARQUET,columns=['open','high','low','close','volume'])
+        graph_window=raw[(raw.index>='2017-08-18')&(raw.index<'2017-08-21')].iloc[:600]
+        graph=RelationGraph(get_feature_registry()).qualify_on_raw_train(graph_window,self.contract)
+        self.perception=GroupedRelationalPerception(self.layout,graph,self.contract)
+        self.core=PlanJudgmentCore()
+        self.perception.load_state_dict(self.ck['perception']);self.core.load_state_dict(self.ck['core'])
+        self.perception.eval();self.core.eval()
+        self.norm=Standardizer(state=self.ck['standardizer'])
+        self.regime=load_micro_capital_regime()
+
+    @torch.no_grad()
+    def predict(self,named_state,plans,portfolio_context,*,exit_requested=False):
+        enc=encode_state(self.layout,named_state)
+        tensors={g:torch.tensor(v).unsqueeze(0).repeat(len(plans),*([1]*v.ndim)) for g,v in enc.items()}
+        tensors=self.norm(tensors)
+        encoded=[encode_plan(p,portfolio_context,self.market) for p in plans]
+        plan=torch.tensor(np.stack([p for p,_ in encoded]));port=torch.tensor(np.stack([p for _,p in encoded]))
+        z=self.perception(tensors['bar'],tensors['seq'],tensors['c1h'],tensors['c4h'],plan,port)
+        predicted=self.core.calibrated_probabilities(self.core(z))
+        if not all(torch.isfinite(v).all() for v in predicted.values()):raise ValueError('Nonfinite model prediction')
+        scores=[{key:float(value[i]) for key,value in predicted.items()} for i in range(len(plans))]
+        inventory=float(portfolio_context.get('exposure_usd',0.))>0 and int(portfolio_context.get('positions_open',0))>0
+        action='HOLD';reason='NO_POSITIVE_PREDICTED_NET_RETURN'
+        if inventory:
+            action='SELL_EXIT' if exit_requested else 'HOLD';reason='OWNED_LONG_EXIT_REQUEST' if exit_requested else 'POSITION_OPEN'
+        elif not self.market.fee_verified:reason='FEE_TIER_UNVERIFIED'
+        elif scores:
+            index=max(range(len(scores)),key=lambda i:scores[i]['expected_net_return_r'])
+            size=size_micro_position(self.regime,float(portfolio_context['equity_usd']),float(plans[index]['sl_pct']),
+                available_cash=float(portfolio_context['cash_usd']),market_contract=self.market)
+            if size.ok and scores[index]['expected_net_return_r']>0:
+                action='BUY';reason='POSITIVE_PREDICTED_RETURN_AND_SPOT_SIZING'
+        return {'scores':scores,'action':action,'reason':reason,'fee_verified':self.market.fee_verified,
+            'calibrated':bool(self.core.calibrated),'checkpoint_sha256':self.checkpoint_sha256,
+            'execution_authorized':False,'mode':'mechanical_model_inference_NOT_executed_performance'}
+
+if __name__=='__main__':
+    import argparse
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--checkpoint',required=True)
+    p.add_argument('--dataset',default='data/plan_dataset/spot_diagnostics/val_sample_v1');p.add_argument('--report',required=True)
+    args=p.parse_args();model=PlanModel(args.checkpoint)
+    states=pd.read_parquet(Path(args.dataset)/'states.parquet');plans=pd.read_parquet(Path(args.dataset)/'plans.parquet')
+    row=plans.iloc[0];state=states.set_index('state_id').loc[row.state_id]
+    named={n:float(state[n]) for n in model.layout.names}
+    fields=('direction','sl_pct','tp_r','horizon','sl_min_bound','sl_max_bound')
+    clean={k:row[k].item() if hasattr(row[k],'item') else row[k] for k in fields}
+    portfolio=json.loads(row.portfolio_context_json)
+    first=model.predict(named,[clean],portfolio);second=model.predict(named,[clean],portfolio)
+    assert first==second,'Inference must be deterministic'
+    result={'checkpoint':args.checkpoint,'new_process_load_pass':True,'predictions_reproducible':True,
+            'input_features':len(named),'plan_fields':list(fields),'state_id':row.state_id,'prediction':first,'test_touched':False}
+    target=Path(args.report).resolve()
+    if not target.is_relative_to(Path('/home/ubuntu/webapp')):raise ValueError('Report outside workspace')
+    target.write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result,indent=2))
