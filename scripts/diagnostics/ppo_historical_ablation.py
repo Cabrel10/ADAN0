@@ -65,12 +65,12 @@ def worker(arm,seed):
                 'positions_open':len(positions),'reward':float(self.locals['rewards'][0]),'critic_value':critic,
                 'reward_components':info.get('reward_components'),'routing_observation':{k:v for k,v in info.items()
                     if any(w in k.lower() for w in ('action','reject','route','execut','trade','reason'))},
-                'execution_journal_count':len(pm.trade_log),
+                'execution_journal_count':len(pm.trade_log) if hasattr(pm.trade_log,'__len__') else 0,
                 'inventory_observed':[{ 'asset':asset,'size':p.size,'current_price':p.current_price} for asset,p in pm.positions.items() if p.is_open],
-                'execution_journal_delta':pm.trade_log[self.journal_seen:] if len(pm.trade_log)>=self.journal_seen else pm.trade_log[:],
+                'execution_journal_delta':list(pm.trade_log)[self.journal_seen:] if hasattr(pm.trade_log,'__iter__') and hasattr(pm.trade_log,'__len__') and len(pm.trade_log)>=self.journal_seen else [],
                 'environment_clipped_action_vector':np.asarray(self.locals['clipped_actions'][0]).tolist() if 'clipped_actions' in self.locals else None,
                 'exposure_observed':float(sum(abs(p.size)*p.current_price for p in positions))}
-            self.journal_seen=len(pm.trade_log)
+            self.journal_seen=len(pm.trade_log) if hasattr(pm.trade_log,'__len__') else 0
             if not np.isfinite([row['cash_observed'],row['reward'],critic if critic is not None else 0]).all():raise ValueError('Nonfinite PPO observation')
             rows.append(row)
             with (out/'transitions.jsonl').open('a') as stream:
