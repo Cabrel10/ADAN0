@@ -1,0 +1,128 @@
+"""Finite genuine PPO A/B/C subprocess experiment; historical arms are diagnostic only.
+
+No active config edits, no live client, no TEST. Full historical src/config trees are
+used, not a current environment mislabeled historical. Failures are preserved.
+"""
+import argparse
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+
+ROOT=Path(__file__).resolve().parents[2]
+EXPERIMENT=ROOT/'data/observability/ppo_historical_abc'
+SEEDS=(1729,1730,1731)
+FIELDS=('learning_rate','n_steps','batch_size','n_epochs','gamma','gae_lambda','clip_range','ent_coef','vf_coef','max_grad_norm','target_kl','use_sde','sde_sample_freq')
+
+def worker(arm,seed):
+    import numpy as np
+    import torch
+    import yaml
+    from stable_baselines3.common.callbacks import BaseCallback
+    from adan_trading_bot.data_processing.data_loader import ChunkedDataLoader
+    from adan_trading_bot.environment.multi_asset_chunked_env import MultiAssetChunkedEnv
+    from adan_trading_bot.agent.ppo_agent import PPOAgent
+    out=EXPERIMENT/f'{arm}_seed_{seed}';out.mkdir(parents=True,exist_ok=True)
+    cfg=yaml.safe_load((EXPERIMENT/arm/'config/config.yaml').read_text())
+    cfg.setdefault('environment',{})['rich_display_interval']=999999
+    wc=copy.deepcopy(cfg['workers']['w1']);wc.update(worker_id=0,assets=['BTCUSDT'],data_split='train',data_split_override='train',timeframes=['5m','1h','4h'])
+    data=ChunkedDataLoader(config=cfg,worker_config=wc,worker_id=0).load_chunk(0)
+    source={asset:{tf:{'rows':len(df),'start':str(df.index.min()),'end':str(df.index.max()),
+            'sha256':hashlib.sha256(__import__('pandas').util.hash_pandas_object(df,index=True).values.tobytes()).hexdigest()}
+            for tf,df in frames.items()} for asset,frames in data.items()}
+    if any(v['end'][:4]>='2022' for a in source.values() for v in a.values()):raise ValueError('TRAIN window not sealed')
+    env=MultiAssetChunkedEnv(data=data,config=cfg,worker_config=wc,worker_id=0,live_mode=False)
+    obs,info=env.reset(seed=seed)
+    hyper={k:cfg.get('agent',{})[k] for k in FIELDS if k in cfg.get('agent',{})}
+    settings={'seed':seed,'ppo_params':hyper,'enable_sb3_logging':False}
+    agent=PPOAgent(env,settings)
+    torch.set_num_threads(2)
+    rows=[]
+    class Observe(BaseCallback):
+        def _on_step(self):
+            infos=self.locals.get('infos',[{}]);info=infos[0]
+            values=self.locals.get('values');critic=float(values.detach().cpu().flatten()[0]) if values is not None else None
+            pm=env.portfolio_manager
+            positions=[p for p in pm.positions.values() if getattr(p,'is_open',False)]
+            for pos in positions:
+                direction=str(getattr(pos,'direction',getattr(pos,'side','LONG'))).upper()
+                if direction in ('SHORT','SELL_SHORT'):raise ValueError('SHORT violates historical diagnostic SPOT guard')
+                if getattr(pos,'size',0)<0:raise ValueError('Negative inventory')
+            action=np.asarray(self.locals['actions'][0]).tolist()
+            row={'step':self.num_timesteps,'proposed_action_vector':action,'cash_observed':float(pm.cash),
+                'positions_open':len(positions),'reward':float(self.locals['rewards'][0]),'critic_value':critic,
+                'reward_components':info.get('reward_components'),'routing_observation':{k:v for k,v in info.items()
+                    if any(w in k.lower() for w in ('action','reject','route','execut','trade','reason'))},
+                'execution_journal_count':len(getattr(pm,'trade_log',[])),
+                'exposure_observed':float(sum(abs(getattr(p,'size',0))*getattr(p,'current_price',getattr(p,'entry_price',0)) for p in positions))}
+            if not np.isfinite([row['cash_observed'],row['reward'],critic if critic is not None else 0]).all():raise ValueError('Nonfinite PPO observation')
+            rows.append(row)
+            if self.num_timesteps%128==0:self.model.save(str(out/'last'))
+            return True
+    budget=int(hyper.get('n_steps',2048))
+    (out/'experiment.json').write_text(json.dumps({'arm':arm,'seed':seed,'budget':budget,'hyperparameters':hyper,
+        'reward_unchanged_from_arm':True,'windows':source,'fee_verified':False,'live_mode':False,'test_touched':False},indent=2)+'\n')
+    agent.model.learn(total_timesteps=budget,callback=Observe())
+    agent.model.save(str(out/'trained'))
+    report={'status':'PASS','arm':arm,'seed':seed,'transitions':len(rows),'updates_actual':agent.model._n_updates,
+        'checkpoint':str(out/'trained.zip'),'metric_observations':agent.model.logger.name_to_value,
+        'fees':'configured/not verified','performance_authorized':False,'test_touched':False}
+    (out/'transitions.jsonl').write_text(''.join(json.dumps(r,default=str)+'\n' for r in rows))
+    (out/'report.json').write_text(json.dumps(report,indent=2,default=str)+'\n');env.close()
+
+
+def prepare():
+    import yaml
+    EXPERIMENT.mkdir(parents=True,exist_ok=True)
+    commits={'A':subprocess.check_output(['git','rev-parse','d325bdac^'],cwd=ROOT,text=True).strip(),
+             'B':subprocess.check_output(['git','rev-parse','d325bdac'],cwd=ROOT,text=True).strip()}
+    for arm,commit in commits.items():
+        folder=EXPERIMENT/arm
+        if not folder.exists():
+            folder.mkdir();archive=EXPERIMENT/(arm+'.tar')
+            with archive.open('wb') as out:subprocess.run(['git','archive',commit,'src','config'],cwd=ROOT,stdout=out,check=True)
+            with tarfile.open(archive) as tar:tar.extractall(folder,filter='data')
+        # Existing data are shared, not downloaded/fabricated/copied into old trees.
+        link=folder/'data'
+        if not link.exists():link.symlink_to(ROOT/'data',target_is_directory=True)
+    folder=EXPERIMENT/'C'
+    if not folder.exists():
+        folder.mkdir();(folder/'src').symlink_to(EXPERIMENT/'B'/'src',target_is_directory=True)
+        (folder/'data').symlink_to(ROOT/'data',target_is_directory=True);(folder/'config').mkdir()
+        a=yaml.safe_load((EXPERIMENT/'A/config/config.yaml').read_text());b=yaml.safe_load((EXPERIMENT/'B/config/config.yaml').read_text())
+        for parent,key in [('trading_rules','min_order_value_usdt'),('portfolio','min_order_value_usdt')]:
+            if key in a.get(parent,{}):b.setdefault(parent,{})[key]=a[parent][key]
+        if 'min_order_value_usdt' in a.get('environment',{}).get('hard_constraints',{}):
+            b['environment']['hard_constraints']['min_order_value_usdt']=a['environment']['hard_constraints']['min_order_value_usdt']
+        if 'min_order_value_usdt' in a.get('production',{}).get('validated',{}):
+            b['production']['validated']['min_order_value_usdt']=a['production']['validated']['min_order_value_usdt']
+        (folder/'config/config.yaml').write_text(yaml.safe_dump(b,sort_keys=False))
+    (EXPERIMENT/'source_commits.json').write_text(json.dumps({'A':commits['A'],'B':commits['B'],'C_environment':commits['B'],
+        'C_change':'Only historical minimum-order fields rolled back; Micro bounds/reward/hyperparameters unchanged',
+        'current_supervised_boundary':'0f3212f and parent retained; not an environment removal commit'},indent=2)+'\n')
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--worker',choices=('A','B','C'));p.add_argument('--seed',type=int,default=1729);args=p.parse_args()
+    if args.worker:worker(args.worker,args.seed);return
+    prepare();results=[]
+    for arm in ('A','B','C'):
+        for seed in SEEDS:
+            out=EXPERIMENT/f'{arm}_seed_{seed}';out.mkdir(exist_ok=True)
+            if (out/'report.json').exists():results.append(json.loads((out/'report.json').read_text()));continue
+            env={**os.environ,'PYTHONPATH':str(EXPERIMENT/arm/'src'),'OMP_NUM_THREADS':'2','MKL_NUM_THREADS':'2','OPENBLAS_NUM_THREADS':'2',
+                 'TMPDIR':str(ROOT/'data/observability')}
+            with (out/'job.log').open('a') as log:
+                run=subprocess.run([sys.executable,str(Path(__file__).resolve()),'--worker',arm,'--seed',str(seed)],cwd=EXPERIMENT/arm,env=env,stdout=log,stderr=log)
+            if run.returncode:
+                failure={'status':'FAIL','arm':arm,'seed':seed,'exit_code':run.returncode,'log':str(out/'job.log'),
+                         'conclusion':'Historical environment not proven runnable; do not relabel as successful training'}
+                (out/'report.json').write_text(json.dumps(failure,indent=2)+'\n');results.append(failure)
+            else:results.append(json.loads((out/'report.json').read_text()))
+    (EXPERIMENT/'ablation_results.json').write_text(json.dumps({'experiments':results,'test_touched':False,
+        'causal_conclusion':'Learning/capital causality requires matched windows and successful arms; failures are not proof that capital alone prevented learning'},indent=2)+'\n')
+if __name__=='__main__':main()
