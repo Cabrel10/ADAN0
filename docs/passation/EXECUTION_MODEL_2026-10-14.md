@@ -45,3 +45,13 @@ Aucun ordre réel, aucun accès aux clés, TEST scellé tant que la sélection n
 1. PASS récupération ; 2. PASS contrat minimal déjà testé ; 3. PENDING dataset/gate ;
 4. RUNNING livraison mécanique ; 5. PENDING PPO A/B/C ; 6. PENDING inférence/évaluation ;
 7. PENDING dossier final et une seule tentative de push (auth précédente échouée).
+
+## Fallback DOGE pré-enregistré (avant génération)
+Réutiliser la source Binance DOGE 5m réelle et le builder existant, sans nouveaux
+labels. Décisions exclusivement à la clôture civile 1h (minute source 55) ou 4h
+(heure source mod4=3, minute55). Ce n'est PAS un changement des unités de l'ATR :
+les 283 features restent produites et vérifiées sur le flux 5m causal. L'exécution
+hypothétique reste au prochain open5m et les trois horizons restent 48/144/288
+barres5m = 4h/12h/24h ; cette définition est enregistrée avant le test.
+3 200 décisions par split/cadence (ou toutes si moins), mêmes SL/TP/coûts/seed et
+même gate fixé ridge/arbres/IC95/support. Ni TEST ni optimisation sur VAL.

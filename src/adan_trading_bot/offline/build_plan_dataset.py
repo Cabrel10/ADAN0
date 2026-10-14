@@ -28,7 +28,9 @@ VERSION = 'plan-conditioned-spot-long-v2'
 RANGES = {'train': ('2017-01-01','2022-01-01'), 'val': ('2022-01-01','2024-01-01')}
 
 
-def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,288), regime=None, market=None, count_only=False):
+def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,288), regime=None, market=None, count_only=False, asset="BTCUSDT", decision_timeframe="5m"):
+    if asset not in ('BTCUSDT','DOGEUSDT') or decision_timeframe not in ('5m','1h','4h'):
+        raise ValueError('Unsupported diagnostic asset/decision clock')
     if split not in RANGES: raise ValueError('TEST dataset construction/evaluation is not authorized')
     if max_states <= 0 or stride <= 0 or not horizons or any(not isinstance(h,int) or h <= 0 for h in horizons):
         raise ValueError('Positive sample/stride/integer horizons required')
@@ -48,7 +50,9 @@ def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,
     warmup, horizon_max = max(288,max(horizons)), max(horizons)
     segments = [frame.iloc[start:end] for start,end in zip(cuts[:-1],cuts[1:])]
     candidates = [(segment_id,i) for segment_id,segment in enumerate(segments)
-                  for i in range(warmup,len(segment)-horizon_max-1,stride)]
+                  for i in range(warmup,len(segment)-horizon_max-1,stride)
+                  if decision_timeframe=='5m' or (segment.index[i].minute==55 and
+                    (decision_timeframe=='1h' or segment.index[i].hour%4==3))]
     if not candidates: raise ValueError('No complete causal state/horizon window')
     # Deterministically cover the whole partition, not only early liquid/illiquid bars.
     if len(candidates)>max_states:
@@ -69,7 +73,7 @@ def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,
             if not snapshot.integrity_ok: counters['integrity_veto']+=1;continue
             try: values=contract.materialize(snapshot,names)
             except FeatureAvailabilityError: counters['atr_unavailable_veto']+=1;continue
-            state_id=f'{split}:BTCUSDT:{snapshot.timestamp.isoformat()}'
+            state_id=f'{split}:{asset}:{snapshot.timestamp.isoformat()}'
             admitted=[]
             for direction in market.entry_directions:
                 for horizon in horizons:
@@ -110,7 +114,7 @@ def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,
                 row['fees_rt']=fees_rt
                 plan_rows.append(row)
     if count_only:
-        return None, None, {'version':VERSION, 'split':split, 'count_only':True,
+        return None, None, {'version':VERSION, 'split':split, 'count_only':True,'asset':asset,'decision_timeframe':decision_timeframe,
             'state_rows':admitted_states,'plan_rows':admitted_plans,'counters':counters,
             'max_states':max_states,'stride_bars':stride,'horizons':list(horizons),
             'continuous_segments':len(segments),'feature_names':names,
@@ -130,7 +134,7 @@ def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,
     if not ((plans.Y_TP_FIRST+plans.Y_SL_FIRST+plans.TIMEOUT)==1).all(): raise AssertionError('Outcome event partition invalid')
     if not set(plans.direction).issubset(set(market.entry_directions)): raise AssertionError(f'Inadmissible direction for {market.market}')
     source = hashlib.sha256(inspect.getsource(compute_plan_outcomes).encode()).hexdigest()
-    metadata={'version':VERSION,'split':split,'state_rows':len(states),'plan_rows':len(plans),
+    metadata={'version':VERSION,'split':split,'asset':asset,'decision_timeframe':decision_timeframe,'state_rows':len(states),'plan_rows':len(plans),
         'feature_names':names,'registry_sha256':hashlib.sha256(Path('config/feature_registry.json').read_bytes()).hexdigest(),
         'micro_capital_regime':asdict(regime),'max_states':max_states,'stride_bars':stride,'horizons':list(horizons),
         'counters':counters,'warmup_bars':warmup,'purged_tail_bars_per_segment':horizon_max+1,
@@ -155,6 +159,8 @@ if __name__=='__main__':
     ap.add_argument('--output',type=Path,required=True)
     ap.add_argument('--diagnostic-unverified-fees',action='store_true',help='Research only; not allowed for production train_v1/val_v1')
     ap.add_argument('--count-only',action='store_true')
+    ap.add_argument('--asset',choices=('BTCUSDT','DOGEUSDT'),default='BTCUSDT')
+    ap.add_argument('--decision-timeframe',choices=('5m','1h','4h'),default='5m')
     args=ap.parse_args()
     output=args.output.resolve()
     if not output.is_relative_to(Path('/home/ubuntu/webapp')) or not output.parent.is_dir():raise ValueError('Output parent must exist within workspace')
@@ -174,16 +180,17 @@ if __name__=='__main__':
                 'src/adan_trading_bot/policy/risk_engine.py','src/adan_trading_bot/features/feature_availability_contract.py',
                 'src/adan_trading_bot/data/nested_state_builder.py','src/adan_trading_bot/data/canonical_atr.py']
     code_hashes={str(path):hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in code_paths}
-    raw=pd.read_parquet(PARQUET,columns=['open','high','low','close','volume'])
-    states,plans,metadata=build(raw,split=args.split,max_states=args.max_states,stride=args.stride,market=market,count_only=args.count_only)
+    source_path=PARQUET if args.asset=='BTCUSDT' else f'data/processed/{args.asset}_binance/{args.asset}_5m_featured.parquet'
+    raw=pd.read_parquet(source_path,columns=['open','high','low','close','volume'])
+    states,plans,metadata=build(raw,split=args.split,max_states=args.max_states,stride=args.stride,market=market,count_only=args.count_only,asset=args.asset,decision_timeframe=args.decision_timeframe)
     metadata['preflight']={'pid':os.getpid(),'free_disk_bytes':free_disk,'memory_available_bytes':memory_available}
     metadata['git_dirty']=bool(subprocess.check_output(['git','diff','--name-only']).strip())
     metadata['git_commit']=generation_commit
     metadata['source_code_sha256']=code_hashes
     digest=hashlib.sha256()
-    with open(PARQUET,'rb') as handle:
+    with open(source_path,'rb') as handle:
         for chunk in iter(lambda:handle.read(1024*1024),b''):digest.update(chunk)
-    metadata['dataset_path']=PARQUET;metadata['dataset_sha256']=digest.hexdigest()
+    metadata['dataset_path']=source_path;metadata['dataset_sha256']=digest.hexdigest()
     output.mkdir()
     if not args.count_only:
         states.to_parquet(output/'states.parquet',index=False)
