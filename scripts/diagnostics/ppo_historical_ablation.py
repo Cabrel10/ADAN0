@@ -8,6 +8,10 @@ import copy
 import hashlib
 import json
 import os
+import logging
+
+# Prevent legacy package-import log cleanup from deleting recovered evidence.
+logging.basicConfig(level=logging.WARNING)
 from pathlib import Path
 import subprocess
 import sys
@@ -29,6 +33,8 @@ def worker(arm,seed):
     out=EXPERIMENT/f'{arm}_seed_{seed}';out.mkdir(parents=True,exist_ok=True)
     cfg=yaml.safe_load((EXPERIMENT/arm/'config/config.yaml').read_text())
     cfg.setdefault('environment',{})['rich_display_interval']=999999
+    if EXPERIMENT.name.endswith('_sealed_v2'):
+        cfg.setdefault('data',{}).setdefault('data_dirs',{})['train']=str(EXPERIMENT/'sealed_train')
     wc=copy.deepcopy(cfg['workers']['w1']);wc.update(worker_id=0,assets=['BTCUSDT'],data_split='train',data_split_override='train',timeframes=['5m','1h','4h'])
     data=ChunkedDataLoader(config=cfg,worker_config=wc,worker_id=0).load_chunk(0)
     source={asset:{tf:{'rows':len(df),'start':str(df.index.min()),'end':str(df.index.max()),
@@ -61,6 +67,8 @@ def worker(arm,seed):
                 'exposure_observed':float(sum(abs(getattr(p,'size',0))*getattr(p,'current_price',getattr(p,'entry_price',0)) for p in positions))}
             if not np.isfinite([row['cash_observed'],row['reward'],critic if critic is not None else 0]).all():raise ValueError('Nonfinite PPO observation')
             rows.append(row)
+            with (out/'transitions.jsonl').open('a') as stream:
+                stream.write(json.dumps(row,default=str)+'\n')
             if self.num_timesteps%128==0:self.model.save(str(out/'last'))
             return True
     budget=int(hyper.get('n_steps',2048))
@@ -70,14 +78,31 @@ def worker(arm,seed):
     agent.model.save(str(out/'trained'))
     report={'status':'PASS','arm':arm,'seed':seed,'transitions':len(rows),'updates_actual':agent.model._n_updates,
         'checkpoint':str(out/'trained.zip'),'metric_observations':agent.model.logger.name_to_value,
+        'gradient_tensors_observed':sum(p.grad is not None for p in agent.model.policy.parameters()),
+        'gradients_finite':all(torch.isfinite(p.grad).all().item() for p in agent.model.policy.parameters() if p.grad is not None),
         'fees':'configured/not verified','performance_authorized':False,'test_touched':False}
-    (out/'transitions.jsonl').write_text(''.join(json.dumps(r,default=str)+'\n' for r in rows))
     (out/'report.json').write_text(json.dumps(report,indent=2,default=str)+'\n');env.close()
 
 
 def prepare():
     import yaml
     EXPERIMENT.mkdir(parents=True,exist_ok=True)
+    if EXPERIMENT.name.endswith('_sealed_v2'):
+        import pandas as pd
+        target=EXPERIMENT/'sealed_train/BTCUSDT';target.mkdir(parents=True,exist_ok=True)
+        provenance={}
+        for tf in ('5m','1h','4h'):
+            source=ROOT/f'data/processed/indicators/train/BTCUSDT_BINANCE/{tf}.parquet'
+            dest=target/f'{tf}.parquet'
+            if not dest.exists():
+                # Arrow predicate pushdown: do not load the later VAL-era rows.
+                df=pd.read_parquet(source,filters=[('__index_level_0__','>=',pd.Timestamp('2021-08-01')),('__index_level_0__','<',pd.Timestamp('2021-10-01'))])
+                if df.empty or df.index.max()>=pd.Timestamp('2022-01-01'):
+                    raise ValueError('Explicit historical TRAIN source unavailable')
+                df.to_parquet(dest,index=True)
+            provenance[tf]={'source':str(source.relative_to(ROOT)), 'window':['2021-08-01','2021-10-01'],
+                'sealed_file_sha256':hashlib.sha256(dest.read_bytes()).hexdigest()}
+        (EXPERIMENT/'sealed_sources.json').write_text(json.dumps(provenance,indent=2)+'\n')
     commits={'A':subprocess.check_output(['git','rev-parse','d325bdac^'],cwd=ROOT,text=True).strip(),
              'B':subprocess.check_output(['git','rev-parse','d325bdac'],cwd=ROOT,text=True).strip()}
     for arm,commit in commits.items():
@@ -107,7 +132,11 @@ def prepare():
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--worker',choices=('A','B','C'));p.add_argument('--seed',type=int,default=1729);args=p.parse_args()
+    global EXPERIMENT
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--worker',choices=('A','B','C'));p.add_argument('--seed',type=int,default=1729)
+    p.add_argument('--sealed-retry',action='store_true',help='Preserve initial failures; use explicitly sealed Binance TRAIN sources in versioned v2')
+    args=p.parse_args()
+    if args.sealed_retry:EXPERIMENT=ROOT/'data/observability/ppo_historical_abc_sealed_v2'
     if args.worker:worker(args.worker,args.seed);return
     prepare();results=[]
     for arm in ('A','B','C'):
@@ -117,7 +146,9 @@ def main():
             env={**os.environ,'PYTHONPATH':str(EXPERIMENT/arm/'src'),'OMP_NUM_THREADS':'2','MKL_NUM_THREADS':'2','OPENBLAS_NUM_THREADS':'2',
                  'TMPDIR':str(ROOT/'data/observability')}
             with (out/'job.log').open('a') as log:
-                run=subprocess.run([sys.executable,str(Path(__file__).resolve()),'--worker',arm,'--seed',str(seed)],cwd=EXPERIMENT/arm,env=env,stdout=log,stderr=log)
+                command=[sys.executable,str(Path(__file__).resolve()),'--worker',arm,'--seed',str(seed)]
+                if args.sealed_retry:command.append('--sealed-retry')
+                run=subprocess.run(command,cwd=EXPERIMENT/arm,env=env,stdout=log,stderr=log)
             if run.returncode:
                 failure={'status':'FAIL','arm':arm,'seed':seed,'exit_code':run.returncode,'log':str(out/'job.log'),
                          'conclusion':'Historical environment not proven runnable; do not relabel as successful training'}
