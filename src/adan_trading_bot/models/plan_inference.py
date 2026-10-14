@@ -47,6 +47,18 @@ class PlanModel:
 
     @torch.no_grad()
     def predict(self,named_state,plans,portfolio_context,*,exit_requested=False):
+        required=('cash_usd','equity_usd','exposure_usd','positions_open')
+        if any(k not in portfolio_context or portfolio_context[k] is None for k in required):
+            raise ValueError('Unavailable portfolio observation; no zero substitution')
+        if not np.isfinite([float(portfolio_context[k]) for k in required]).all():
+            raise ValueError('Nonfinite portfolio')
+        inventory=float(portfolio_context['exposure_usd'])>0 and int(portfolio_context['positions_open'])>0
+        if bool(portfolio_context['positions_open']) != bool(portfolio_context['exposure_usd']>0):
+            raise ValueError('Inconsistent owned inventory')
+        if not plans:
+            return {'scores':[],'action':'SELL_EXIT' if exit_requested and inventory else 'HOLD',
+                'reason':'OWNED_LONG_EXIT_REQUEST' if exit_requested and inventory else 'SELL_WITHOUT_INVENTORY' if exit_requested else 'NO_ADMISSIBLE_PLAN',
+                'fee_verified':self.market.fee_verified,'execution_authorized':False,'checkpoint_sha256':self.checkpoint_sha256}
         enc=encode_state(self.layout,named_state)
         tensors={g:torch.tensor(v).unsqueeze(0).repeat(len(plans),*([1]*v.ndim)) for g,v in enc.items()}
         tensors=self.norm(tensors)
@@ -56,10 +68,10 @@ class PlanModel:
         predicted=self.core.calibrated_probabilities(self.core(z))
         if not all(torch.isfinite(v).all() for v in predicted.values()):raise ValueError('Nonfinite model prediction')
         scores=[{key:float(value[i]) for key,value in predicted.items()} for i in range(len(plans))]
-        inventory=float(portfolio_context.get('exposure_usd',0.))>0 and int(portfolio_context.get('positions_open',0))>0
         action='HOLD';reason='NO_POSITIVE_PREDICTED_NET_RETURN'
         if inventory:
             action='SELL_EXIT' if exit_requested else 'HOLD';reason='OWNED_LONG_EXIT_REQUEST' if exit_requested else 'POSITION_OPEN'
+        elif exit_requested:reason='SELL_WITHOUT_INVENTORY'
         elif not self.market.fee_verified:reason='FEE_TIER_UNVERIFIED'
         elif scores:
             index=max(range(len(scores)),key=lambda i:scores[i]['expected_net_return_r'])
