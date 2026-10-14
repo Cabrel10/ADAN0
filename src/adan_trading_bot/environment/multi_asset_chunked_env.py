@@ -7152,7 +7152,9 @@ class MultiAssetChunkedEnv(gym.Env):
                         
                         # Only close via AGENT_CLOSE if profit > 0.15% (above typical break-even with fees)
                         # This prevents the "paper cut" loss pattern where fees exceed profits
-                        if unrealized_pnl_pct < 0.0015:  # 0.15% threshold
+                        # ⚠️ DISABLED for PPO learning: agent must learn when to exit, not be blocked by gate
+                        # Re-enable for production with config flag if needed
+                        if False and unrealized_pnl_pct < 0.0015:  # 0.15% threshold DISABLED
                             # Reject AGENT_CLOSE - profit too small to cover fees
                             discrete_action = 0
                             self.rejection_reasons["hysteresis"] += 1
