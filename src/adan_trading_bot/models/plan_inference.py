@@ -35,8 +35,9 @@ class PlanModel:
         self.contract=FeatureAvailabilityContract(get_feature_registry())
         self.layout=build_layout(self.ck['layout_names'],self.contract)
         # Exactly the TRAIN graph window used by the existing trainer. No VAL fit.
-        raw=pd.read_parquet(PARQUET,columns=['open','high','low','close','volume'])
-        graph_window=raw[(raw.index>='2017-08-18')&(raw.index<'2017-08-21')].iloc[:600]
+        raw=pd.read_parquet(PARQUET,columns=['open','high','low','close','volume'],
+            filters=[('timestamp','>=',pd.Timestamp('2017-08-18')),('timestamp','<',pd.Timestamp('2017-08-21'))])
+        graph_window=raw.iloc[:600]
         graph=RelationGraph(get_feature_registry()).qualify_on_raw_train(graph_window,self.contract)
         self.perception=GroupedRelationalPerception(self.layout,graph,self.contract)
         self.core=PlanJudgmentCore()
@@ -87,6 +88,7 @@ if __name__=='__main__':
     import argparse
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--checkpoint',required=True)
     p.add_argument('--dataset',default='data/plan_dataset/spot_diagnostics/val_sample_v1');p.add_argument('--report',required=True)
+    p.add_argument('--evaluate-val',action='store_true',help='Evaluate all saved VAL states with actual spot inference; never executed equity')
     args=p.parse_args();model=PlanModel(args.checkpoint)
     states=pd.read_parquet(Path(args.dataset)/'states.parquet');plans=pd.read_parquet(Path(args.dataset)/'plans.parquet')
     row=plans.iloc[0];state=states.set_index('state_id').loc[row.state_id]
@@ -98,6 +100,29 @@ if __name__=='__main__':
     assert first==second,'Inference must be deterministic'
     result={'checkpoint':args.checkpoint,'new_process_load_pass':True,'predictions_reproducible':True,
             'input_features':len(named),'plan_fields':list(fields),'state_id':row.state_id,'prediction':first,'test_touched':False}
+    if args.evaluate_val:
+        from collections import Counter
+        manifest=json.loads((Path(args.dataset)/'manifest.json').read_text())
+        if manifest['split']!='val':raise ValueError('Only sealed VAL recommendation evaluation is allowed')
+        model.market.validate_dataset(plans,manifest)
+        lookup=states.set_index('state_id');actions=Counter();reasons=Counter();predictions=[];exit_checks=Counter()
+        for state_id,group in plans.groupby('state_id',sort=True):
+            state=lookup.loc[state_id];named={n:float(state[n]) for n in model.layout.names}
+            clean=[{k:r[k].item() if hasattr(r[k],'item') else r[k] for k in fields} for _,r in group.iterrows()]
+            portfolio=json.loads(group.iloc[0].portfolio_context_json)
+            out=model.predict(named,clean,portfolio);actions[out['action']]+=1;reasons[out['reason']]+=1
+            exit_checks[model.predict(named,[],portfolio,exit_requested=True)['reason']]+=1
+            for plan_id,score in zip(group.plan_id,out['scores']):predictions.append({'plan_id':plan_id,**score})
+        scored=pd.DataFrame(predictions)
+        coherent=(plans.sl_pct>=plans.sl_min_bound)&(plans.sl_pct<=plans.sl_max_bound)&(plans.fees_r<=model.market.fees_r_max+1e-9)
+        result['val_recommendations']={'distinct_states':len(actions) and sum(actions.values()),'plans_scored':len(scored),
+            'action_counts':dict(actions),'reason_counts':dict(reasons),'flat_exit_refusals':dict(exit_checks),
+            'admissible_stop_rows':int(coherent.sum()),'invalid_stop_rows':int((~coherent).sum()),
+            'expected_net_return_r_quantiles':scored.expected_net_return_r.quantile([0,.1,.5,.9,1]).to_dict(),
+            'refusal_rate':sum(v for k,v in reasons.items() if k=='FEE_TIER_UNVERIFIED')/sum(actions.values()),
+            'executed_fills':None,'expectancy':None,'drawdown':None,'profit_factor':None,
+            'finance_unavailable_reason':'No causal execution ledger. Hypothetical labels are not equity.',
+            'cost_rt_configured':model.market.cost_rt,'fee_verified':False}
     target=Path(args.report).resolve()
     if not target.is_relative_to(Path('/home/ubuntu/webapp')):raise ValueError('Report outside workspace')
     target.write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result,indent=2))
