@@ -47,8 +47,10 @@ def worker(arm,seed):
     settings={'seed':seed,'ppo_params':hyper,'enable_sb3_logging':False}
     agent=PPOAgent(env,settings)
     torch.set_num_threads(2)
+    initial_parameters=torch.cat([p.detach().cpu().flatten() for p in agent.model.policy.parameters()])
     rows=[]
     class Observe(BaseCallback):
+        journal_seen=0
         def _on_step(self):
             infos=self.locals.get('infos',[{}]);info=infos[0]
             values=self.locals.get('values');critic=float(values.detach().cpu().flatten()[0]) if values is not None else None
@@ -57,14 +59,18 @@ def worker(arm,seed):
             for pos in positions:
                 direction=str(getattr(pos,'direction',getattr(pos,'side','LONG'))).upper()
                 if direction in ('SHORT','SELL_SHORT'):raise ValueError('SHORT violates historical diagnostic SPOT guard')
-                if getattr(pos,'size',0)<0:raise ValueError('Negative inventory')
+                if pos.size<0:raise ValueError('Negative inventory')
             action=np.asarray(self.locals['actions'][0]).tolist()
             row={'step':self.num_timesteps,'proposed_action_vector':action,'cash_observed':float(pm.cash),
                 'positions_open':len(positions),'reward':float(self.locals['rewards'][0]),'critic_value':critic,
                 'reward_components':info.get('reward_components'),'routing_observation':{k:v for k,v in info.items()
                     if any(w in k.lower() for w in ('action','reject','route','execut','trade','reason'))},
-                'execution_journal_count':len(getattr(pm,'trade_log',[])),
-                'exposure_observed':float(sum(abs(getattr(p,'size',0))*getattr(p,'current_price',getattr(p,'entry_price',0)) for p in positions))}
+                'execution_journal_count':len(pm.trade_log),
+                'inventory_observed':[{ 'asset':asset,'size':p.size,'current_price':p.current_price} for asset,p in pm.positions.items() if p.is_open],
+                'execution_journal_delta':pm.trade_log[self.journal_seen:] if len(pm.trade_log)>=self.journal_seen else pm.trade_log[:],
+                'environment_clipped_action_vector':np.asarray(self.locals['clipped_actions'][0]).tolist() if 'clipped_actions' in self.locals else None,
+                'exposure_observed':float(sum(abs(p.size)*p.current_price for p in positions))}
+            self.journal_seen=len(pm.trade_log)
             if not np.isfinite([row['cash_observed'],row['reward'],critic if critic is not None else 0]).all():raise ValueError('Nonfinite PPO observation')
             rows.append(row)
             with (out/'transitions.jsonl').open('a') as stream:
@@ -76,8 +82,13 @@ def worker(arm,seed):
         'reward_unchanged_from_arm':True,'windows':source,'fee_verified':False,'live_mode':False,'test_touched':False},indent=2)+'\n')
     agent.model.learn(total_timesteps=budget,callback=Observe())
     agent.model.save(str(out/'trained'))
-    report={'status':'PASS','arm':arm,'seed':seed,'transitions':len(rows),'updates_actual':agent.model._n_updates,
+    final_parameters=torch.cat([p.detach().cpu().flatten() for p in agent.model.policy.parameters()])
+    report={'status':'PASS' if agent.model._n_updates>0 and not torch.equal(initial_parameters,final_parameters) else 'FAIL','arm':arm,'seed':seed,'transitions':len(rows),'updates_actual':agent.model._n_updates,
         'checkpoint':str(out/'trained.zip'),'metric_observations':agent.model.logger.name_to_value,
+        'parameter_delta_l2':float(torch.linalg.vector_norm(final_parameters-initial_parameters)),
+        'reward_mean':float(np.mean([r['reward'] for r in rows])),
+        'reward_std':float(np.std([r['reward'] for r in rows])),
+        'proposed_direction_quantiles':np.quantile([r['proposed_action_vector'][0] for r in rows],[0,.1,.5,.9,1]).tolist(),
         'gradient_tensors_observed':sum(p.grad is not None for p in agent.model.policy.parameters()),
         'gradients_finite':all(torch.isfinite(p.grad).all().item() for p in agent.model.policy.parameters() if p.grad is not None),
         'fees':'configured/not verified','performance_authorized':False,'test_touched':False}
