@@ -230,6 +230,34 @@ def snapshot_values(registry, snapshot):
                            enumerate(("open", "high", "low", "close", "volume"))})
             if field in direct:
                 result[name] = float(direct[field])
+
+    # ── Extension System-One : 9 champs (shapes / range_ctx / slopes) ────────
+    SHAPE_KEYS = ("body_signed", "upper_wick", "lower_wick", "close_pos", "range_atr")
+    shapes_5m = getattr(snapshot, "candle_shapes_5m", None) or {}
+    for lag, sdict in shapes_5m.items():
+        if isinstance(sdict, dict):
+            for sk in SHAPE_KEYS:
+                if sk in sdict and np.isfinite(sdict[sk]):
+                    result[f"candle_shapes_5m.lag_{lag}.{sk}"] = float(sdict[sk])
+
+    for sname in ("shape_1h_forming", "shape_1h_prev", "shape_4h_forming", "shape_4h_prev"):
+        sdict = getattr(snapshot, sname, None)
+        if isinstance(sdict, dict):
+            for sk in SHAPE_KEYS:
+                if sk in sdict and np.isfinite(sdict[sk]):
+                    result[f"{sname}.{sk}"] = float(sdict[sk])
+
+    rctx = getattr(snapshot, "range_ctx_4h", None)
+    if isinstance(rctx, dict):
+        for rk in ("pos", "dist_hi_atr", "dist_lo_atr"):
+            if rk in rctx and np.isfinite(rctx[rk]):
+                result[f"range_ctx_4h.{rk}"] = float(rctx[rk])
+
+    for scalar_name in ("slope_1h_8", "slope_4h_6", "slope_sign_agreement"):
+        sval = getattr(snapshot, scalar_name, None)
+        if sval is not None and np.isfinite(sval):
+            result[scalar_name] = float(sval)
+
     if not all(np.isfinite(value) for value in result.values()):
         raise ValueError("Snapshot contains nonfinite audited variables")
     return result

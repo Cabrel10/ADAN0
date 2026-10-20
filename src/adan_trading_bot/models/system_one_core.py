@@ -258,13 +258,65 @@ class SystemOneCore(nn.Module):
 
 
 # ─── Construction depuis le snapshot (pont étape 1 → étape 4) ────────────────
+SYSTEM_ONE_SHAPE_KEYS = ("body_signed", "upper_wick", "lower_wick", "close_pos", "range_atr")
+SYSTEM_ONE_9_FIELD_NAMES = (
+    tuple(f"candle_shapes_5m.lag_{lag}.{sk}" for lag in range(12) for sk in SYSTEM_ONE_SHAPE_KEYS)
+    + tuple(f"shape_1h_forming.{sk}" for sk in SYSTEM_ONE_SHAPE_KEYS)
+    + tuple(f"shape_1h_prev.{sk}" for sk in SYSTEM_ONE_SHAPE_KEYS)
+    + tuple(f"shape_4h_forming.{sk}" for sk in SYSTEM_ONE_SHAPE_KEYS)
+    + tuple(f"shape_4h_prev.{sk}" for sk in SYSTEM_ONE_SHAPE_KEYS)
+    + ("range_ctx_4h.pos", "range_ctx_4h.dist_hi_atr", "range_ctx_4h.dist_lo_atr",
+       "slope_1h_8", "slope_4h_6", "slope_sign_agreement")
+)  # 60 + 5 + 5 + 5 + 5 + 3 + 1 + 1 + 1 = 86 colonnes nommées issues des 9 champs
+
+Z_BASE_FEATURE_NAMES = (
+    tuple(f"bar_5m.{k}" for k in ("open", "high", "low", "close", "volume", "wick_up", "wick_down", "body"))
+    + tuple(f"seq_5m.tail_{j}.{k}" for j in range(6) for k in ("open", "high", "low", "close", "volume", "wick_up", "wick_down", "body"))
+    + ("c1h.open", "c1h.running_high", "c1h.running_low", "c1h.running_vol",
+       "c1h.phase_1h", "c1h.pos_in_1h", "c1h.sweep_high_1h", "c1h.sweep_low_1h",
+       "c1h.prev_open", "c1h.prev_high", "c1h.prev_low", "c1h.prev_close", "c1h.prev_volume")
+    + ("c4h.open", "c4h.running_high", "c4h.running_low", "c4h.running_vol",
+       "c4h.phase_4h", "c4h.pos_in_4h", "c4h.sweep_high_4h", "c4h.sweep_low_4h",
+       "c4h.prev_open", "c4h.prev_high", "c4h.prev_low", "c4h.prev_close", "c4h.prev_volume")
+    + ("portfolio.cash", "portfolio.exposure", "portfolio.pnl_latent", "portfolio.trades_today", "portfolio.cooldown_step",
+       "integrity_ok")
+)  # 88 colonnes de base
+
+Z_FEATURE_NAMES = Z_BASE_FEATURE_NAMES + SYSTEM_ONE_9_FIELD_NAMES
+
+
+def _extract_shape_vec(sdict) -> list:
+    if not isinstance(sdict, dict):
+        return [0.0] * 5
+    return [float(sdict.get(sk, 0.0)) if sdict.get(sk) is not None else 0.0 for sk in SYSTEM_ONE_SHAPE_KEYS]
+
+
 def snapshot_to_z_features(snap) -> np.ndarray:  # type: ignore[name-defined]
     """Aplatit un LivingStateSnapshot en vecteur de features (entrée de la
-    perception). Sans PyTorch ici : la perception (CNN+attention+FiLM) est
-    l'étape 3 ; cette fonction fournit le vecteur brut que l'encodeur consomme.
-    Ordre fixe et documenté — toute modification casse la compatibilité des
-    poids entraînés."""
+    perception). Inclut les 88 features de base + les 86 composantes issues des
+    9 champs System-One (shapes 5m/1h/4h, range_ctx_4h, slopes, accord).
+    Retourne un tableau 2D de forme (1, Z_FEATURES_DIM) = (1, 174)."""
     import numpy as np
+
+    shapes_5m = getattr(snap, "candle_shapes_5m", None) or {}
+    shapes_5m_flat = []
+    for lag in range(12):
+        shapes_5m_flat.extend(_extract_shape_vec(shapes_5m.get(lag)))
+
+    rctx = getattr(snap, "range_ctx_4h", None) or {}
+    rctx_vec = [
+        float(rctx["pos"]) if "pos" in rctx and rctx["pos"] is not None else 0.0,
+        float(rctx["dist_hi_atr"]) if "dist_hi_atr" in rctx and rctx["dist_hi_atr"] is not None else 0.0,
+        float(rctx["dist_lo_atr"]) if "dist_lo_atr" in rctx and rctx["dist_lo_atr"] is not None else 0.0,
+    ]
+    s1 = getattr(snap, "slope_1h_8", None)
+    s4 = getattr(snap, "slope_4h_6", None)
+    acc = getattr(snap, "slope_sign_agreement", None)
+    slopes_vec = [
+        float(s1) if s1 is not None else 0.0,
+        float(s4) if s4 is not None else 0.0,
+        float(acc) if acc is not None else 0.0,
+    ]
 
     parts = [
         snap.bar_5m,                                  # 8
@@ -279,9 +331,17 @@ def snapshot_to_z_features(snap) -> np.ndarray:  # type: ignore[name-defined]
         np.nan_to_num(snap.prev_4h, nan=0.0),         # 5
         snap.portfolio,                               # 5
         [float(snap.integrity_ok)],                   # 1
+        shapes_5m_flat,                               # 12 × 5 = 60
+        _extract_shape_vec(getattr(snap, "shape_1h_forming", None)),  # 5
+        _extract_shape_vec(getattr(snap, "shape_1h_prev", None)),     # 5
+        _extract_shape_vec(getattr(snap, "shape_4h_forming", None)),  # 5
+        _extract_shape_vec(getattr(snap, "shape_4h_prev", None)),     # 5
+        rctx_vec,                                     # 3
+        slopes_vec,                                   # 3
     ]
-    return np.concatenate([np.asarray(p, dtype=np.float64).ravel() for p in parts])
+    vec = np.concatenate([np.asarray(p, dtype=np.float64).ravel() for p in parts])
+    return vec.reshape(1, -1)
 
 
-# Dimension du vecteur de features (référence pour la perception / l'encodeur)
-Z_FEATURES_DIM = 8 + 48 + 4 + 4 + 5 + 4 + 4 + 5 + 5 + 1  # = 88
+# Dimension du vecteur de features (88 base + 86 issues des 9 champs System-One = 174)
+Z_FEATURES_DIM = 8 + 48 + 4 + 4 + 5 + 4 + 4 + 5 + 5 + 1 + 60 + 5 + 5 + 5 + 5 + 3 + 3  # = 174
