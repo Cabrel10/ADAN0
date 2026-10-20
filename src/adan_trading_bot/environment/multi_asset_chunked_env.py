@@ -4810,8 +4810,10 @@ class MultiAssetChunkedEnv(gym.Env):
             tf_minutes_value = tf_minutes.get(timeframe, base_tf_minutes)
             conversion_ratio = tf_minutes_value / base_tf_minutes
             
-            # Calculate index for THIS timeframe
-            target_step_idx = int(base_step_in_chunk / conversion_ratio)
+            # Calculate index for THIS timeframe: base_step_in_chunk was already
+            # incremented (+1) at step() start. The last closed bar at decision time
+            # is at (base_step_in_chunk - 2).
+            target_step_idx = max(0, int(base_step_in_chunk / conversion_ratio) - 2)
             
             # Safety bounds check
             chunk_size_for_tf = len(df)
@@ -4910,8 +4912,9 @@ class MultiAssetChunkedEnv(gym.Env):
             tf_min_value = tf_minutes.get(timeframe, base_tf_minutes)
             conversion_ratio = tf_min_value / base_tf_minutes
             target_step_idx = int(base_step_in_chunk / conversion_ratio)
-            # +1 because we execute at OPEN of NEXT bar (anti-lookahead)
-            exec_idx = target_step_idx + 1
+            # base_step_in_chunk was already incremented (+1) at step() start.
+            # Next candle's open immediately following the observed decision bar is at (target_step_idx - 1).
+            exec_idx = max(0, target_step_idx - 1)
             chunk_size_for_tf = len(df)
 
             price: Optional[float] = None
@@ -4964,12 +4967,11 @@ class MultiAssetChunkedEnv(gym.Env):
         if col is None:
             return 0.0
 
-        # Same index logic as _get_current_prices
+        # Same index logic as _get_current_prices (last closed bar at decision time)
         tf_minutes = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 240, "1d": 1440}
         base_step = int(getattr(self, "step_in_chunk", 0))
         tf_min = tf_minutes.get(timeframe, 5)
-        step_idx = min(int(base_step / (tf_min / 5)), len(df) - 1)
-        step_idx = max(step_idx, 0)
+        step_idx = max(0, min(int(base_step / (tf_min / 5)) - 2, len(df) - 1))
 
         for offset in range(6):
             idx = step_idx - offset
