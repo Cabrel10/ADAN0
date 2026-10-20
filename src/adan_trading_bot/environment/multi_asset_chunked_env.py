@@ -2181,6 +2181,7 @@ class MultiAssetChunkedEnv(gym.Env):
         self.done = False
         self.episode_reward = 0.0
         self.step_in_chunk = 0
+        self._prev_drawdown_ratio = 0.0
 
         # Reset frequency tracking counters
         self.positions_count = {"5m": 0, "1h": 0, "4h": 0, "daily_total": 0}
@@ -6062,46 +6063,43 @@ class MultiAssetChunkedEnv(gym.Env):
                     closure_bonus -= 0.2
 
         # ──────────────────────────────────────────────────────────────────
-        # STEP 5: DRAWDOWN PENALTY (tier-scaled, quadratic)
+        # STEP 5: DRAWDOWN PENALTY (Delta-DD, Option A)
         # ──────────────────────────────────────────────────────────────────
-        # PROP FIRM RULE: Lose >5% capital → severe penalty escalates quadratically
-        # -5% drawdown: -50 × 0.05² = -0.125
-        # -10% drawdown: -50 × 0.10² = -0.5
-        # -20% drawdown: -50 × 0.20² = -2.0 (catastrophic)
-        # This enforces: "Survival is the primary goal, profit is secondary"
+        # Penalizes ONLY incremental degradation of drawdown (worsening),
+        # avoiding persistent baseline penalties that distort HOLD behavior.
         drawdown_penalty = 0.0
         try:
-            metrics = self.portfolio_manager.get_metrics()
-            dd_pct = float(metrics.get("drawdown", 0.0) or 0.0)  # Negative number
-            if dd_pct < -0.01:  # Penalize ANY drawdown > 1% (earlier detection)
+            current_dd_ratio = float(self.portfolio_manager.calculate_drawdown())  # ratio [0, 1]
+            prev_dd_ratio = float(getattr(self, "_prev_drawdown_ratio", 0.0))
+            delta_dd = max(0.0, current_dd_ratio - prev_dd_ratio)
+            self._prev_drawdown_ratio = current_dd_ratio
+            if delta_dd > 0.0001:
                 dd_factor = float(current_tier_info.get("drawdown_penalty_factor", 1.0))
-                # Quadratic penalty scaled by tier factor (smaller tiers suffer more)
-                abs_dd = abs(dd_pct)
-                drawdown_penalty = -50.0 * (abs_dd ** 2) * dd_factor
-                if self.current_step % 100 == 0 and abs_dd > 0.05:
-                    self.logger.warning(
-                        f"[DRAWDOWN_PENALTY] DD={dd_pct:.2%} | penalty={drawdown_penalty:.4f} | "
+                drawdown_penalty = -50.0 * (delta_dd ** 2) * dd_factor
+                if self.current_step % 100 == 0:
+                    self.logger.info(
+                        f"[DRAWDOWN_PENALTY_DELTA] ΔDD={delta_dd:.4f} | penalty={drawdown_penalty:.4f} | "
                         f"factor={dd_factor:.1f} (tier={current_tier})"
                     )
         except Exception:
             pass
 
         # ──────────────────────────────────────────────────────────────────
-        # STEP 6: PATIENCE BONUS (reward waiting, not forced trading)
+        # STEP 6: PATIENCE BONUS (disabled by default for controlled experiments)
         # ──────────────────────────────────────────────────────────────────
-        # With 0.80% fees (4× real Binance), forced trading = slow death
-        # Instead: reward the agent for being selective, waiting for high-conviction setups
-        # Philosophy: "Not forced to trade every day" → bonus for patience
         patience_bonus_val = 0.0
-        steps_since_last_trade = self.current_step - getattr(self, 'last_trade_step', -10000)
-        if steps_since_last_trade > 100:  # Beyond 100 steps without trade
-            # Logarithmic bonus: grows but saturates (doesn't encourage infinite holding)
-            patience_bonus_val = 0.005 * math.log1p(steps_since_last_trade - 100)
-            if self.current_step % 500 == 0:
-                self.logger.info(
-                    f"[PATIENCE_BONUS] Worker {self.worker_id} waiting {steps_since_last_trade} steps | "
-                    f"Bonus: +{patience_bonus_val:.4f}"
-                )
+        enable_patience = self.config.get("reward_shaping", {}).get("enable_patience_bonus",
+                          self.config.get("env", {}).get("patience_bonus", False))
+        if enable_patience:
+            steps_since_last_trade = self.current_step - getattr(self, 'last_trade_step', -10000)
+            if steps_since_last_trade > 100:  # Beyond 100 steps without trade
+                # Logarithmic bonus: grows but saturates (doesn't encourage infinite holding)
+                patience_bonus_val = 0.005 * math.log1p(steps_since_last_trade - 100)
+                if self.current_step % 500 == 0:
+                    self.logger.info(
+                        f"[PATIENCE_BONUS] Worker {self.worker_id} waiting {steps_since_last_trade} steps | "
+                        f"Bonus: +{patience_bonus_val:.4f}"
+                    )
 
         # ──────────────────────────────────────────────────────────────────
         # STEP 7: COMPOSE FINAL REWARD
@@ -6845,10 +6843,8 @@ class MultiAssetChunkedEnv(gym.Env):
             sl_raw = float(action[base_idx + 3])
             tp_raw = float(action[base_idx + 4])
 
-            # Decode timeframe
-            tf_idx = int((tf_raw + 1) * 1.5)
-            tf_idx = max(0, min(len(self.timeframes) - 1, tf_idx))
-            self.current_timeframe_for_trade = self.timeframes[tf_idx]
+            # Decode timeframe — frozen to '5m' for BTC spot 5m contract
+            self.current_timeframe_for_trade = "5m"
 
             main_decision = action_raw
 
