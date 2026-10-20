@@ -667,6 +667,14 @@ fondatrice d'ADAN0) — à k=6/12, le contenant 1h n'est qu'à moitié formé, s
 - T6 : sweeps conformes à la référence Phase 0 (dépassement + réintégration)
 - T7 : cohérence sur 10 000 barres réelles BTCUSDT (running_1h à k=12 == 1h recalculée)
 
+#### Extension 9 caractéristiques & Validation causale (commit `7053d77` — 2026-10-20)
+
+- **Contrat tolérant (commit `7053d77`)** : `integrity_ok` exige obligatoirement : ATR canonique 1h (`atr_1h`) + 2 pentes (`slope_1h_8` sur 8 closes, `slope_4h_6` sur 6 closes) + accord de signe (`slope_sign_agreement`) + `range_ctx_4h` + 4 formes de contenants (`shape_1h_forming`, `shape_1h_prev`, `shape_4h_forming`, `shape_4h_prev`). `candle_shapes_5m` omet les lags dégénérés (dojis parfaits O=H=L=C) sans invalider l'état ni substituer silencieusement par zéro.
+- **Test de mutation du futur (causalité)** : PASS 5/5 indices (400, 1000, 5000, 10000, 20000). Les 9 champs sont strictement identiques pré/post mutation sur `df.iloc[i+1:]` (OHLC ×1.5 et volume ×2.0).
+- **Horloge validée aux frontières 1h/4h** : `k_1h=12→1` (07:55 phase 1.000 → 08:00 phase 0.083), `m_4h=48→1` (phase 1.000 → 0.021), transition `id_1h` et `id_4h` causale exacte, `running_1h` réinitialisé à l'open de la première barre du contenant.
+- **Taux d'acceptation TRAIN BTC (2017–2021)** : **97.82 % d'acceptation** (refus global 2.18 % — dojis 5m 1.81 %, contenants 4h incomplets 0.91 %, ATR indisponible 0.85 %, intégrité de base 0.33 %, doji 1h 0.09 %).
+- **Référence** : commit `7053d77`.
+
 ### Étape 4 — system_one_core.py : LE « JEV PERSONNEL » LIVRÉ (2026-09-25)
 
 **Fichier** : `src/adan_trading_bot/models/system_one_core.py`
