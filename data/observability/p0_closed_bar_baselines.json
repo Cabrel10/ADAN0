@@ -1,0 +1,87 @@
+{
+  "commit": "38f1cd3",
+  "timing": "closed-bar (step_in_chunk - 2 for MTM and execution)",
+  "drawdown_mode": "Delta-DD Option A (-50 * max(0, dd_t - dd_{t-1})^2)",
+  "seed": 42,
+  "max_steps": 500,
+  "results": [
+    {
+      "policy": "always_hold",
+      "patience_bonus": false,
+      "steps": 500,
+      "total_reward": 0.0,
+      "mean_reward_per_step": 0.0,
+      "sum_pnl_reward": 0.0,
+      "sum_dd_penalty": 0.0,
+      "sum_closure_bonus": 0.0,
+      "sum_patience_bonus": 0.0,
+      "final_equity": 20.5,
+      "trades": 0
+    },
+    {
+      "policy": "random",
+      "patience_bonus": false,
+      "steps": 500,
+      "total_reward": -5.3151,
+      "mean_reward_per_step": -0.01063,
+      "sum_pnl_reward": -7.5966,
+      "sum_dd_penalty": -0.0127,
+      "sum_closure_bonus": 2.0,
+      "sum_patience_bonus": 0.0,
+      "final_equity": 17.3854,
+      "trades": 94
+    },
+    {
+      "policy": "fixed_stop",
+      "patience_bonus": false,
+      "steps": 500,
+      "total_reward": -0.3613,
+      "mean_reward_per_step": -0.000723,
+      "sum_pnl_reward": -0.2342,
+      "sum_dd_penalty": -0.0008,
+      "sum_closure_bonus": -0.2,
+      "sum_patience_bonus": 0.0,
+      "final_equity": 20.404,
+      "trades": 2
+    },
+    {
+      "policy": "always_hold",
+      "patience_bonus": true,
+      "steps": 500,
+      "total_reward": 9.934,
+      "mean_reward_per_step": 0.019868,
+      "sum_pnl_reward": 0.0,
+      "sum_dd_penalty": 0.0,
+      "sum_closure_bonus": 0.0,
+      "sum_patience_bonus": 10.0625,
+      "final_equity": 20.5,
+      "trades": 0
+    },
+    {
+      "policy": "random",
+      "patience_bonus": true,
+      "steps": 500,
+      "total_reward": -7.7206,
+      "mean_reward_per_step": -0.015441,
+      "sum_pnl_reward": -8.7218,
+      "sum_dd_penalty": -0.0128,
+      "sum_closure_bonus": 0.0,
+      "sum_patience_bonus": 0.0,
+      "final_equity": 16.9241,
+      "trades": 92
+    },
+    {
+      "policy": "fixed_stop",
+      "patience_bonus": true,
+      "steps": 500,
+      "total_reward": 8.0245,
+      "mean_reward_per_step": 0.016049,
+      "sum_pnl_reward": -0.2342,
+      "sum_dd_penalty": -0.0008,
+      "sum_closure_bonus": -0.2,
+      "sum_patience_bonus": 8.4913,
+      "final_equity": 20.404,
+      "trades": 2
+    }
+  ]
+}
