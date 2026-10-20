@@ -41,6 +41,45 @@ LOOKBACK_SEQ = 36     # fenêtre de la séquence 5m (features micro)
 N_FEATURES_5M = 8     # [O, H, L, C, V, mèche_haute, mèche_basse, corps]
 
 
+def candle_shape(o: float, h: float, l: float, c: float, atr: float) -> Optional[dict]:
+    """Calcule la géométrie normalisée d'une bougie (5m, 1h ou 4h).
+    
+    Retourne None si données indisponibles ou dégénérées. Jamais de substitution par 0.
+    """
+    rng = h - l
+    if not np.isfinite([o, h, l, c, atr]).all() or rng <= 1e-9 * c or atr <= 0:
+        return None  # indisponible, jamais 0
+    return {
+        "body_signed": float((c - o) / rng),
+        "upper_wick": float((h - max(o, c)) / rng),
+        "lower_wick": float((min(o, c) - l) / rng),
+        "close_pos": float((c - l) / rng),
+        "range_atr": float(rng / atr),
+    }
+
+
+def slope_atr(closes: np.ndarray, atr: float) -> Optional[float]:
+    """Pente linéaire des clôtures fermées normalisée par l'ATR."""
+    if len(closes) < 2 or not np.isfinite(closes).all() or atr <= 0:
+        return None
+    y = np.asarray(closes, float)
+    x = np.arange(len(y))
+    slope = float(np.polyfit(x, y, 1)[0])
+    return float(slope / atr)
+
+
+def range_ctx(price: float, hi: float, lo: float, atr: float) -> Optional[dict]:
+    """Position du prix courant par rapport au range du contenant 4h précédent fermé."""
+    rng = hi - lo
+    if not np.isfinite([price, hi, lo, atr]).all() or rng <= 1e-9 * price or atr <= 0:
+        return None
+    return {
+        "pos": float((price - lo) / rng),
+        "dist_hi_atr": float((hi - price) / atr),
+        "dist_lo_atr": float((price - lo) / atr),
+    }
+
+
 @dataclass(frozen=True)
 class LivingStateSnapshot:
     """Tenseur d'état vivant S_t — extrait à la clôture de la 5m d'indice t.
@@ -78,6 +117,17 @@ class LivingStateSnapshot:
     integrity_ok: bool = True
     atr_1h: Optional[ATR1hObservation] = None
 
+    # 6. Géométrie des bougies et contextes (System-One)
+    candle_shapes_5m: Optional[dict] = None     # lag 0..11 -> {body_signed, upper_wick, lower_wick, close_pos, range_atr}
+    shape_1h_forming: Optional[dict] = None
+    shape_1h_prev: Optional[dict] = None
+    shape_4h_forming: Optional[dict] = None
+    shape_4h_prev: Optional[dict] = None
+    range_ctx_4h: Optional[dict] = None
+    slope_1h_8: Optional[float] = None
+    slope_4h_6: Optional[float] = None
+    slope_sign_agreement: Optional[float] = None
+
 
 class NestedStateBuilder:
     """Construit les LivingStateSnapshot depuis une timeline 5m unique.
@@ -93,7 +143,7 @@ class NestedStateBuilder:
       historique minimum (48 barres 4h + 1 contenant fermé de chaque échelle).
     """
 
-    MIN_BARS = 2 * BARS_PER_4H + 1   # 4h courante + 4h précédente + marge
+    MIN_BARS = 6 * BARS_PER_4H + BARS_PER_4H   # 6 blocs 4h fermés + 4h courante + marge (336 barres)
 
     def __init__(self, df: pd.DataFrame):
         """df : DataFrame 5m indexé par timestamp, colonnes open/high/low/close/volume."""
@@ -166,6 +216,18 @@ class NestedStateBuilder:
         self.prev_1h = prev_closed(id_1h)   # (n, 5) — NaN si pas de contenant précédent
         self.prev_4h = prev_closed(id_4h)
 
+        self.id_1h = id_1h
+        self.id_4h = id_4h
+
+        # Contenants fermés complets pour calcul de pentes
+        closed_1h_series = pd.Series(self.c).groupby(id_1h).last()
+        counts_1h = pd.Series(1, index=np.arange(n)).groupby(id_1h).sum()
+        self.valid_1h_closed = closed_1h_series[counts_1h == BARS_PER_1H]
+
+        closed_4h_series = pd.Series(self.c).groupby(id_4h).last()
+        counts_4h = pd.Series(1, index=np.arange(n)).groupby(id_4h).sum()
+        self.valid_4h_closed = closed_4h_series[counts_4h == BARS_PER_4H]
+
         # Séquence 5m brute (O,H,L,C,V,wicks,corps) — fenêtre LOOKBACK_SEQ
         wick_up = self.h - np.maximum(self.o, self.c)
         wick_dn = np.minimum(self.o, self.c) - self.l
@@ -217,6 +279,80 @@ class NestedStateBuilder:
         if len(seq) < LOOKBACK_SEQ:  # padding zéro à gauche (début de série)
             seq = np.vstack([np.zeros((LOOKBACK_SEQ - len(seq), N_FEATURES_5M)), seq])
 
+        # Calcul des caractéristiques géométriques et contextes (System-One)
+        atr_obs = self.canonical_atr_1h.observation(i, close)
+        atr_val = atr_obs.value if (atr_obs is not None and atr_obs.available) else None
+
+        # ── Calcul des 9 features System-One (découplées) ──────────────
+        # Chaque feature est calculée indépendamment. Une shape 5m dégénérée
+        # (doji parfait O=H=L=C) ne doit PAS annuler les pentes ou le range_ctx.
+        # Le dict shapes_5m omet les lags dégénérés (partiel autorisé).
+        # integrity_ok exige : ATR + les deux pentes + range_ctx + les 4 shapes h.
+        shapes_5m = {}
+        shape_1h_forming = None
+        shape_1h_prev = None
+        shape_4h_forming = None
+        shape_4h_prev = None
+        rctx_4h = None
+        s1 = None
+        s4 = None
+        accord = None
+
+        if atr_val is not None and atr_val > 0:
+            # 1. 12 dernières barres 5m — dojis tolérés (omis du dict, pas d'arrêt)
+            for lag in range(12):
+                idx = i - lag
+                if idx < 0:
+                    break
+                cs = candle_shape(self.o[idx], self.h[idx], self.l[idx], self.c[idx], atr_val)
+                if cs is not None:
+                    shapes_5m[lag] = cs
+                # doji → on passe au lag suivant, pas d'arrêt
+
+            # 2. 1h en formation et 1h précédent fermé
+            shape_1h_forming = candle_shape(o1, h1, l1, close, atr_val)
+            shape_1h_prev = candle_shape(self.prev_1h[i][0], self.prev_1h[i][1],
+                                         self.prev_1h[i][2], self.prev_1h[i][3], atr_val)
+
+            # 3. 4h en formation et 4h précédent fermé
+            shape_4h_forming = candle_shape(o4, h4, l4, close, atr_val)
+            shape_4h_prev = candle_shape(self.prev_4h[i][0], self.prev_4h[i][1],
+                                         self.prev_4h[i][2], self.prev_4h[i][3], atr_val)
+
+            # 4. range_ctx du 4h précédent
+            rctx_4h = range_ctx(close, ph4, pl4, atr_val)
+
+            # 5. pente 1h (8 clôtures fermées)
+            cur_1h = self.id_1h[i]
+            prev_8_ids = np.arange(cur_1h - 8, cur_1h)
+            if all(k in self.valid_1h_closed.index for k in prev_8_ids):
+                closes_8 = self.valid_1h_closed.loc[prev_8_ids].to_numpy()
+                s1 = slope_atr(closes_8, atr_val)
+
+            # 6. pente 4h (6 clôtures fermées)
+            cur_4h = self.id_4h[i]
+            prev_6_ids = np.arange(cur_4h - 6, cur_4h)
+            if all(k in self.valid_4h_closed.index for k in prev_6_ids):
+                closes_6 = self.valid_4h_closed.loc[prev_6_ids].to_numpy()
+                s4 = slope_atr(closes_6, atr_val)
+
+            # 7. accord de signe (None si l'une des pentes manque)
+            if s1 is not None and s4 is not None:
+                accord = float(np.sign(s1) == np.sign(s4) and s1 != 0 and s4 != 0)
+
+        # ── Intégrité structurelle ────────────────────────────────────
+        # Les features de contexte (pentes, range, shapes 1h/4h) sont exigées.
+        # Les shapes 5m individuelles ne sont PAS requises (dojis fréquents
+        # en historique ancien BTC 2017).
+        context_ok = (s1 is not None and s4 is not None and accord is not None
+                      and rctx_4h is not None
+                      and shape_1h_forming is not None and shape_1h_prev is not None
+                      and shape_4h_forming is not None and shape_4h_prev is not None)
+        integrity = bool(self._integrity(i) and context_ok)
+
+        # shapes_5m : retourné même partiel (>0 lags), None si vide
+        shapes_5m_out = shapes_5m if len(shapes_5m) > 0 else None
+
         return LivingStateSnapshot(
             timestamp=self.ts[i],
             price=close,
@@ -235,8 +371,17 @@ class NestedStateBuilder:
             sweep_low_4h=sweep_l4,
             prev_4h=self.prev_4h[i].copy(),
             portfolio=np.asarray(portfolio, dtype=np.float64),
-            integrity_ok=self._integrity(i),
-            atr_1h=self.canonical_atr_1h.observation(i, close),
+            integrity_ok=integrity,
+            atr_1h=atr_obs,
+            candle_shapes_5m=shapes_5m_out,
+            shape_1h_forming=shape_1h_forming,
+            shape_1h_prev=shape_1h_prev,
+            shape_4h_forming=shape_4h_forming,
+            shape_4h_prev=shape_4h_prev,
+            range_ctx_4h=rctx_4h,
+            slope_1h_8=s1,
+            slope_4h_6=s4,
+            slope_sign_agreement=accord,
         )
 
     def __len__(self):
