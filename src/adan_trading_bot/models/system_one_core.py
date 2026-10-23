@@ -286,37 +286,50 @@ Z_FEATURE_NAMES = Z_BASE_FEATURE_NAMES + SYSTEM_ONE_9_FIELD_NAMES
 
 
 def _extract_shape_vec(sdict) -> list:
+    import numpy as np
     if not isinstance(sdict, dict):
-        return [0.0] * 5
-    return [float(sdict.get(sk, 0.0)) if sdict.get(sk) is not None else 0.0 for sk in SYSTEM_ONE_SHAPE_KEYS]
+        raise ValueError("Refus d'état : forme de bougie manquante ou invalide (aucune substitution par 0.0 autorisée)")
+    vec = []
+    for sk in SYSTEM_ONE_SHAPE_KEYS:
+        if sk not in sdict or sdict[sk] is None or not np.isfinite(sdict[sk]):
+            raise ValueError(f"Refus d'état : composante de forme '{sk}' manquante ou non finie (aucun 0.0 de substitution)")
+        vec.append(float(sdict[sk]))
+    return vec
 
 
 def snapshot_to_z_features(snap) -> np.ndarray:  # type: ignore[name-defined]
     """Aplatit un LivingStateSnapshot en vecteur de features (entrée de la
     perception). Inclut les 88 features de base + les 86 composantes issues des
     9 champs System-One (shapes 5m/1h/4h, range_ctx_4h, slopes, accord).
+    Refuse tout état incomplet (jamais de substitution par 0.0).
     Retourne un tableau 2D de forme (1, Z_FEATURES_DIM) = (1, 174)."""
     import numpy as np
 
-    shapes_5m = getattr(snap, "candle_shapes_5m", None) or {}
+    if not getattr(snap, "integrity_ok", False):
+        raise ValueError("Refus d'état : snapshot.integrity_ok est False")
+
+    shapes_5m = getattr(snap, "candle_shapes_5m", None)
+    if not isinstance(shapes_5m, dict):
+        raise ValueError("Refus d'état : candle_shapes_5m manquant")
     shapes_5m_flat = []
     for lag in range(12):
         shapes_5m_flat.extend(_extract_shape_vec(shapes_5m.get(lag)))
 
-    rctx = getattr(snap, "range_ctx_4h", None) or {}
-    rctx_vec = [
-        float(rctx["pos"]) if "pos" in rctx and rctx["pos"] is not None else 0.0,
-        float(rctx["dist_hi_atr"]) if "dist_hi_atr" in rctx and rctx["dist_hi_atr"] is not None else 0.0,
-        float(rctx["dist_lo_atr"]) if "dist_lo_atr" in rctx and rctx["dist_lo_atr"] is not None else 0.0,
-    ]
+    rctx = getattr(snap, "range_ctx_4h", None)
+    if not isinstance(rctx, dict):
+        raise ValueError("Refus d'état : range_ctx_4h manquant")
+    rctx_vec = []
+    for rk in ("pos", "dist_hi_atr", "dist_lo_atr"):
+        if rk not in rctx or rctx[rk] is None or not np.isfinite(rctx[rk]):
+            raise ValueError(f"Refus d'état : range_ctx_4h.{rk} manquant ou non fini")
+        rctx_vec.append(float(rctx[rk]))
+
     s1 = getattr(snap, "slope_1h_8", None)
     s4 = getattr(snap, "slope_4h_6", None)
     acc = getattr(snap, "slope_sign_agreement", None)
-    slopes_vec = [
-        float(s1) if s1 is not None else 0.0,
-        float(s4) if s4 is not None else 0.0,
-        float(acc) if acc is not None else 0.0,
-    ]
+    if s1 is None or s4 is None or acc is None or not np.isfinite([s1, s4, acc]).all():
+        raise ValueError("Refus d'état : pentes (slope_1h_8 / slope_4h_6 / slope_sign_agreement) manquantes ou non finies")
+    slopes_vec = [float(s1), float(s4), float(acc)]
 
     parts = [
         snap.bar_5m,                                  # 8

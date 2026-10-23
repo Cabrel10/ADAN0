@@ -71,11 +71,11 @@ def build_layout(admitted_names, availability_contract):
         m = re.fullmatch(r'seq_5m\.lag_(\d+)\.(\w+)', n)
         if m and m[2] in SEQ_FIELDS:
             seq[(int(m[1]), m[2])] = n
-        elif n.startswith('bar_5m.'):
+        elif n.startswith(('bar_5m.', 'candle_shapes_5m.')):
             bar.append(n)
-        elif n.startswith('c1h.'):
+        elif n.startswith(('c1h.', 'shape_1h_forming.', 'shape_1h_prev.')) or n == 'slope_1h_8':
             c1h.append(n)
-        elif n.startswith('c4h.'):
+        elif n.startswith(('c4h.', 'shape_4h_forming.', 'shape_4h_prev.', 'range_ctx_4h.')) or n in ('slope_4h_6', 'slope_sign_agreement'):
             c4h.append(n)
         else:
             raise PerceptionContractError(f'Admitted name without semantic group: {n}')
@@ -202,16 +202,29 @@ class TemporalEncoder(nn.Module):
 
 
 class GroupedRelationalPerception(nn.Module):
-    def __init__(self, layout, graph, availability_contract, dim=64, z_dim=128, heads=4):
+    PERCEPTION_VERSION = "film_cascade_v2"
+
+    def __init__(self, layout, graph, availability_contract, dim=64, z_dim=128, heads=4, flat: bool = False):
         super().__init__()
         self.layout = layout
+        self.flat = bool(flat)
+        self.perception_version = "flat_v1" if self.flat else self.PERCEPTION_VERSION
         self.bar = GroupScalarEncoder(len(layout.bar), group_edge_index(graph, availability_contract, layout.bar), dim)
         self.c1h = GroupScalarEncoder(len(layout.c1h), group_edge_index(graph, availability_contract, layout.c1h), dim)
         self.c4h = GroupScalarEncoder(len(layout.c4h), group_edge_index(graph, availability_contract, layout.c4h), dim)
         self.seq = TemporalEncoder(len(SEQ_FIELDS), dim)
-        self.group_id = nn.Embedding(4, dim)
-        self.attn = nn.MultiheadAttention(dim, heads, batch_first=True)
-        self.norm = nn.LayerNorm(dim)
+        if self.flat:
+            self.group_id = nn.Embedding(4, dim)
+            self.attn = nn.MultiheadAttention(dim, heads, batch_first=True)
+            self.norm = nn.LayerNorm(dim)
+        else:
+            # Cascade hiérarchique FiLM: z4h -> (γ,β)_1h sur z1h -> z1h_mod -> (γ,β)_5m sur z5m -> décision
+            self.film_4h_to_1h = nn.Sequential(nn.Linear(dim, 2 * dim), nn.GELU(), nn.Linear(2 * dim, 2 * dim))
+            self.norm_1h = nn.LayerNorm(dim)
+            self.film_1h_to_5m = nn.Sequential(nn.Linear(dim, 2 * dim), nn.GELU(), nn.Linear(2 * dim, 2 * dim))
+            self.fuse_5m = nn.Sequential(nn.Linear(2 * dim, dim), nn.LayerNorm(dim), nn.GELU())
+            self.norm_5m = nn.LayerNorm(dim)
+            self.cascade_proj = nn.Sequential(nn.Linear(3 * dim, dim), nn.LayerNorm(dim), nn.GELU())
         self.film = nn.Sequential(nn.Linear(len(PLAN_FIELDS) + len(PORTFOLIO_FIELDS), 2 * dim), nn.GELU(),
                                   nn.Linear(2 * dim, 2 * dim))
         self.head = nn.Sequential(nn.Linear(dim, z_dim), nn.LayerNorm(z_dim), nn.GELU())
@@ -219,9 +232,24 @@ class GroupedRelationalPerception(nn.Module):
     def forward(self, bar, seq, c1h, c4h, plan, portfolio):
         if not torch.all(plan[:, 0] == 1):
             raise PerceptionContractError("SPOT perception admits LONG plans only")
-        tokens = torch.stack([self.bar(bar), self.seq(seq), self.c1h(c1h), self.c4h(c4h)], dim=1)
-        tokens = tokens + self.group_id.weight.unsqueeze(0)
-        attended, _ = self.attn(tokens, tokens, tokens)
-        pooled = self.norm(tokens + attended).mean(dim=1)
+        z_bar = self.bar(bar)
+        z_seq = self.seq(seq)
+        z1h = self.c1h(c1h)
+        z4h = self.c4h(c4h)
+        if self.flat:
+            tokens = torch.stack([z_bar, z_seq, z1h, z4h], dim=1)
+            tokens = tokens + self.group_id.weight.unsqueeze(0)
+            attended, _ = self.attn(tokens, tokens, tokens)
+            pooled = self.norm(tokens + attended).mean(dim=1)
+        else:
+            # 1) z4h -> (gamma_1h, beta_1h) sur z1h -> z1h_mod
+            gamma_1h, beta_1h = self.film_4h_to_1h(z4h).chunk(2, dim=-1)
+            z1h_mod = self.norm_1h((1.0 + gamma_1h) * z1h + beta_1h)
+            # 2) z1h_mod -> (gamma_5m, beta_5m) sur z5m -> z5m_mod
+            z5m = self.fuse_5m(torch.cat([z_bar, z_seq], dim=-1))
+            gamma_5m, beta_5m = self.film_1h_to_5m(z1h_mod).chunk(2, dim=-1)
+            z5m_mod = self.norm_5m((1.0 + gamma_5m) * z5m + beta_5m)
+            # 3) Décision hiérarchique
+            pooled = self.cascade_proj(torch.cat([z4h, z1h_mod, z5m_mod], dim=-1))
         gamma, beta = self.film(torch.cat([plan, portfolio], dim=-1)).chunk(2, dim=-1)
-        return self.head((1 + gamma) * pooled + beta)
+        return self.head((1.0 + gamma) * pooled + beta)

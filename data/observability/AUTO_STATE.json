@@ -1,0 +1,47 @@
+{
+  "phase": "R",
+  "iteration": 1,
+  "status": "PASS",
+  "result": {
+    "git_commit_start": "6bee142",
+    "snapshot_integrity_check": {
+      "i_300": {
+        "integrity_ok": false,
+        "reason": "i < NestedStateBuilder.MIN_BARS (300 < 336, 7 x 4h containers required for 6 closed 4h slope + current 4h)"
+      },
+      "i_400": {
+        "integrity_ok": true,
+        "window_start": "2017-08-23 10:00:00",
+        "decision_ts": "2017-08-24 19:20:00"
+      }
+    },
+    "registry_audit": {
+      "total_declared": 1112,
+      "verified_count": 369,
+      "unknown_count": 743,
+      "unsafe_count": 0,
+      "new_86_fields_verified": 86,
+      "new_86_fields_unknown": 0,
+      "registry_sha256": "53100d49488ad2d76630687c85c70f88a30c3ccbffe57cf13ca426430f0d6f51"
+    },
+    "layout_verification": {
+      "layout_names_count": 369,
+      "shape_context_slope_in_layout_names": 86,
+      "group_sizes": {
+        "bar": 68,
+        "seq_lags": 35,
+        "c1h": 27,
+        "c4h": 29
+      },
+      "zero_substitution_in_extract_shape_vec": "REMOVED (explicit ValueError state rejection on missing/nonfinite shape)"
+    },
+    "feature_extractors_audit": {
+      "AdaptiveAvgPool1d_present": true,
+      "HierarchicalCrossAttention_present_in_ContextualTemporalFusionExtractor": true,
+      "GroupedRelationalPerception_perception_version": "film_cascade_v2"
+    },
+    "tests_passed": 37,
+    "tests_failed": 0
+  },
+  "next": "PHASE D — Build TRAIN and VAL datasets with stride 7, extended SL grid (4%, 5%), and verify manifests + scalar oracle + 12 hourly phases >= 5%"
+}

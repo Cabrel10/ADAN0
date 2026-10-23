@@ -341,17 +341,16 @@ class NestedStateBuilder:
                 accord = float(np.sign(s1) == np.sign(s4) and s1 != 0 and s4 != 0)
 
         # ── Intégrité structurelle ────────────────────────────────────
-        # Les features de contexte (pentes, range, shapes 1h/4h) sont exigées.
-        # Les shapes 5m individuelles ne sont PAS requises (dojis fréquents
-        # en historique ancien BTC 2017).
+        # Toutes les features de contexte et les 12 formes 5m (lags 0..11)
+        # sont exigées : aucun 0.0 de substitution n'est toléré.
         context_ok = (s1 is not None and s4 is not None and accord is not None
                       and rctx_4h is not None
                       and shape_1h_forming is not None and shape_1h_prev is not None
-                      and shape_4h_forming is not None and shape_4h_prev is not None)
+                      and shape_4h_forming is not None and shape_4h_prev is not None
+                      and len(shapes_5m) == 12)
         integrity = bool(self._integrity(i) and context_ok)
 
-        # shapes_5m : retourné même partiel (>0 lags), None si vide
-        shapes_5m_out = shapes_5m if len(shapes_5m) > 0 else None
+        shapes_5m_out = shapes_5m if len(shapes_5m) == 12 else None
 
         return LivingStateSnapshot(
             timestamp=self.ts[i],

@@ -30,6 +30,8 @@ class PlanModel:
         config=self.ck['config']
         if config.get('market')!='SPOT' or config.get('market_contract_sha256')!=self.market.sha256():
             raise ValueError('Checkpoint SPOT contract mismatch (legacy mixed-direction smoke is invalid)')
+        if config.get('perception_version') != GroupedRelationalPerception.PERCEPTION_VERSION:
+            raise ValueError('Checkpoint System-One invalidé : architecture FiLM cascade requise (flat legacy rejeté)')
         registry_hash=hashlib.sha256(Path('config/feature_registry.json').read_bytes()).hexdigest()
         if config['registry_sha256']!=registry_hash:raise ValueError('Checkpoint registry hash mismatch')
         self.contract=FeatureAvailabilityContract(get_feature_registry())

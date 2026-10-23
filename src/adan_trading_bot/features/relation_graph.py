@@ -297,7 +297,7 @@ class RelationGraph:
         if not np.isfinite(frame[["open", "high", "low", "close", "volume"]].to_numpy()).all() or (np.diff(ns) != 300_000_000_000).any():
             raise ValueError("Continuous finite 5m window required")
         builder = NestedStateBuilder(frame)
-        decisions = [192, 203, 239, 288, 347, 503]
+        decisions = [347, 360, 400, 440, 480, 503]
         snapshots = [builder.snapshot(i) for i in decisions]
         values = [availability_contract.materialize(s) for s in snapshots]
         raw_bar_fields = {"open", "high", "low", "close", "volume"}

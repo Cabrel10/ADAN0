@@ -1,0 +1,559 @@
+# Plan final ADAN0 — exécution autonome par itérations
+
+Le plan doit fonctionner comme une machine à états avec des portes de validation : l'agent avance seul, conserve les preuves, corrige les erreurs dans un périmètre limité et s'arrête lorsqu'une décision exige des données externes ou une intervention humaine. Il ne lance jamais un entraînement long simplement parce que la tâche précédente est terminée.
+
+Le point essentiel est de réconcilier les deux diagnostics : ne pas supposer que les 86 nouvelles features sont sûres, que la cascade FiLM est intégrée, ni que la cross-attention est absente. Ce sont des éléments à vérifier dans l'arbre courant avant de choisir l'architecture.
+
+## Règles générales pour toutes les itérations
+
+- Aucune intervention humaine entre les étapes ordinaires. L'agent enchaîne automatiquement lorsque les critères de sortie sont satisfaits.
+- Aucun résultat supposé acquis. Un commit, un test, un PID, un entraînement ou un rapport n'est considéré comme confirmé que si une preuve est enregistrée.
+- Pas de modification destructive. Ne pas écraser les checkpoints, les datasets de référence, le TEST scellé ou les résultats historiques.
+- Pas de lancement concurrent incontrôlé. Vérifier les processus existants, leurs fichiers de sortie et les ressources disponibles avant de lancer une tâche.
+- Arrêt sur blocage réel. Après trois tentatives ciblées sur une même cause, produire un rapport de blocage plutôt que de boucler ou de dépenser les crédits indéfiniment.
+- Un journal de reprise unique. Après chaque itération, enregistrer le commit de départ, les fichiers modifiés, les commandes exécutées, les codes de sortie, les artefacts, les critères validés et la prochaine étape.
+- Séparation stricte des données. TRAIN pour développer et sélectionner les hypothèses, VAL pour confirmer, TEST scellé pour l'évaluation finale.
+
+## Phase 0 — Reprise et état réel du dépôt
+
+Porte obligatoire
+
+Objectif : établir exactement où l'exécution précédente s'est arrêtée.
+
+### Travaux automatiques
+
+1. Vérifier `git status`, `git log -5 --oneline` et le dernier commit connu `c5ffe18`.
+2. Déterminer si les modifications de la cascade FiLM sont :
+   - absentes ;
+   - présentes mais non commitées ;
+   - commitées ;
+   - partiellement appliquées ou incohérentes.
+3. Vérifier les changements non liés au projet et les fichiers parasites. Ne rien supprimer sans identifier leur origine.
+4. Lire les tests `test_grouped_perception.py` et `test_feature_availability_contract.py`, puis exécuter ces tests avec leurs sorties complètes.
+5. Vérifier le code réellement présent dans `feature_extractors.py`, notamment les opérations de fusion, les éventuels modules de cross-attention et `AdaptiveAvgPool`.
+6. Vérifier les chemins d'appel de `GroupedRelationalPerception` jusqu'aux sorties de la politique et du critic.
+
+### Critères de sortie
+
+- L'état Git est expliqué et reproductible.
+- Les tests terminent sans crash inexpliqué.
+- Les échecs restants sont localisés et classés.
+- Le chemin de calcul réel est documenté à partir du code présent, pas d'un ancien journal.
+
+En cas d'échec : corriger uniquement les causes identifiées, relancer les tests ciblés et enregistrer les résultats. Ne pas lancer de nouvelle expérience d'entraînement.
+
+## Phase 1 — Contrat causal et intégrité des features
+
+Porte obligatoire
+
+Objectif : savoir si les nouvelles features peuvent être utilisées sans fuite du futur.
+
+### Travaux automatiques
+
+1. Construire l'inventaire des 86 nouvelles colonnes et les relier au registre de features, au contrat, à `layout.names` et au vecteur réellement transmis au modèle.
+2. Produire un tableau par feature : nom, source, transformation, disponibilité temporelle, statut causal, présence dans le modèle et consommateur final.
+3. Rejouer le test de causalité par mutation des barres futures, sur chaque feature concernée.
+4. Distinguer clairement :
+   - `VERIFIED` : causalité effectivement vérifiée ;
+   - `UNKNOWN` : causalité non démontrée ;
+   - `FAILED` : fuite ou violation détectée.
+5. Examiner les cas où une feature est déclarée disponible mais où son historique est incomplet.
+6. Remplacer les valeurs silencieuses `0.0` dans `_extract_shape_vec` pour les champs inconnus par un refus explicite de l'état, avec une erreur exploitable et journalisée.
+7. Vérifier l'alignement temporel et les frontières de clôture des bougies 5m, 1h et 4h.
+
+### Critères de sortie
+
+- Aucune feature utilisée par le modèle ne reste `UNKNOWN` ou `FAILED`.
+- Les noms, l'ordre et la dimension des vecteurs correspondent entre génération, entraînement, évaluation et inférence.
+- Les données supérieures à 5m sont disponibles uniquement lorsqu'elles auraient réellement été connues à l'instant de décision.
+- Les tests de causalité et de disponibilité passent.
+
+Règle importante : si une feature échoue, l'agent doit soit corriger son calcul et refaire les tests, soit l'exclure du chemin de production. Il ne doit pas déclarer les 174 dimensions valides simplement parce que le schéma est présent.
+
+## Phase 2 — Validation du pipeline multi-timeframe
+
+Objectif : déterminer quelle architecture est réellement utilisée et si elle est apprenable.
+
+### Travaux automatiques
+
+1. Établir le chemin complet des données : fenêtres natives, construction des tenseurs, encodeurs, fusion, sortie de perception, politique et critic.
+2. Vérifier si les séquences 5m, 1h et 4h sont natives, rééchantillonnées ou répétées, et si les répétitions sont intentionnelles.
+3. Vérifier le rôle réel du pooling : dimensions avant et après, information temporelle conservée, information supprimée.
+4. Identifier la fusion réellement exécutée : concaténation, attention croisée, cascade FiLM ou combinaison de plusieurs mécanismes.
+5. Ajouter des tests de gradients finis et non nuls sur les deux modules FiLM si la cascade est présente.
+6. Durant un smoke test court, mesurer les changements des paramètres FiLM après les mises à jour d'optimisation, ainsi que les changements des sorties lorsqu'on masque une branche.
+7. Vérifier que le checkpoint chargé correspond à la version d'architecture attendue.
+
+### Critères de sortie
+
+- Le chemin de calcul est confirmé par des tests.
+- La politique reçoit bien la sortie de l'architecture auditée.
+- Les dimensions et les versions de checkpoint sont cohérentes.
+- Les modules déclarés actifs peuvent effectivement influencer la décision.
+
+Décision architecturale : ne pas imposer la cross-attention avant d'avoir terminé cet audit. Si la fusion actuelle est valide mais insuffisante, l'agent pourra créer une branche expérimentale distincte pour la comparer, sans remplacer prématurément l'architecture de référence.
+
+## Phase 3 — Recalcul des baselines P0
+
+Objectif : établir des références fiables avant de juger les modèles.
+
+### Travaux automatiques
+
+1. Vérifier que les datasets proviennent bien de `data/processed/indicators/train/BTCUSDT_BINANCE/` et que les données VAL sont séparées.
+2. Vérifier les dates, le nombre de lignes, les doublons, les gaps, les bougies plates et la disponibilité des colonnes.
+3. Vérifier le comportement `closed-bar` dans l'environnement : observation, décision, prix d'exécution et calcul de récompense.
+4. Recalculer les baselines sur au moins 100 fenêtres de 500 pas, en utilisant les mêmes conditions d'exécution et les mêmes hypothèses de coûts.
+5. Comparer hold, politique aléatoire et politique à stop fixe, avec `patience_bonus` désactivé.
+6. Enregistrer une ligne JSON par politique et un rapport consolidé.
+
+### Critères de sortie
+
+- Chaque baseline est traçable vers un dataset et une configuration précis.
+- Les résultats ne proviennent pas par erreur d'un dataset TEST ou d'un ancien fichier de 2026.
+- Le timing d'exécution est cohérent et couvert par des tests.
+- Les frais, le slippage et les hypothèses d'exécution sont explicites.
+
+Si les baselines ne sont pas reproductibles, aucun entraînement long ne démarre.
+
+## Phase 4 — Dataset de scénarios et scan de rentabilité
+
+Objectif : vérifier si des configurations précises ont une espérance potentiellement exploitable avant de dépenser des ressources sur le PPO.
+
+### Construction
+
+1. Générer les datasets TRAIN et VAL à partir de sources distinctes et vérifiées.
+2. Utiliser le stride diagnostique 7 dans des sorties dédiées, sans écraser `train_v1` ou `val_v1`.
+3. Mesurer le nombre de fenêtres générées et le nombre d'états réellement distincts. Ne pas assimiler le nombre de paires État×Plan au nombre d'observations indépendantes.
+4. Ajouter les stops de 4 % et 5 % à la grille avant de consulter les résultats.
+5. Vérifier que les stops proposés sont compatibles avec la taille de position, le risque réel du compte, les frais et les règles d'exécution.
+
+### Scan prédéfini
+
+Les axes indiqués dans le journal peuvent servir de première grille :
+
+- phase horaire : 12 groupes ;
+- tendance 4h : 3 groupes ;
+- bucket ATR : 3 groupes ;
+- horizon : 3 groupes ;
+- stop-loss : 5 configurations.
+
+Cela représente \\(12 \times 3 \times 3 \times 3 \times 5 = 1\\,620\\) cellules potentielles.
+
+La grille exacte, les métriques et les règles de sélection doivent être figées avant le scan.
+
+### Critères de sélection
+
+Pour le TRAIN, conserver uniquement les cellules satisfaisant la règle préenregistrée :
+
+- espérance nette positive ;
+- borne basse de l'IC à 95 % positive ;
+- au moins 200 états distincts.
+
+L'intervalle de confiance doit tenir compte de la dépendance temporelle entre les observations, par exemple avec un bootstrap par blocs temporels. Les cellules doivent ensuite rester positives sur VAL 2022 et VAL 2023 évalués séparément, si ces périodes sont effectivement disponibles et correctement isolées.
+
+Attention : avec 1 620 cellules, le risque de sélection par hasard est important. L'IC positif sur TRAIN ne suffit pas. La validation séparée est indispensable, et le TEST final doit rester scellé.
+
+### Critère de sortie
+
+- Un rapport de scan reproductible existe.
+- Les cellules retenues et rejetées sont justifiées par les mêmes règles.
+- Les coûts sont vérifiés ou explicitement marqués comme hypothèses non vérifiées.
+- Si aucune cellule ne résiste à VAL, l'agent ne force pas un résultat positif : il passe à la phase de décision sur l'horizon.
+
+## Phase 5 — Ablation multi-timeframe
+
+Porte obligatoire avant un entraînement long
+
+Objectif : déterminer si les timeframes supérieurs influencent le modèle, puis s'ils apportent de la valeur.
+
+### Expériences
+
+| Variante      | Entrées conservées |
+| ------------- | ------------------ |
+| A — Référence | 5m + 1h + 4h       |
+| B             | 5m + 4h            |
+| C             | 5m + 1h            |
+| D             | 5m uniquement      |
+
+Les variantes doivent utiliser les mêmes observations, les mêmes checkpoints de référence et les mêmes conditions d'évaluation. Le masquage doit être adapté à la représentation et à la normalisation du modèle ; pas de remplacement arbitraire par zéro.
+
+### Mesures
+
+- Écart absolu et relatif sur les probabilités ou sorties d'action.
+- Fréquence des changements de décision.
+- Écart sur la valeur estimée par le critic.
+- Distribution des actions et taux de trades.
+- Performance nette de frais, drawdown et stabilité par période.
+
+### Interprétation
+
+- Sorties inchangées : le modèle est peu sensible aux entrées masquées dans ce protocole.
+- Sorties modifiées : le modèle utilise ces informations dans son calcul, mais leur utilité reste à démontrer.
+- Performance dégradée sans un timeframe : indice de contribution positive, à confirmer hors échantillon.
+- Performance améliorée sans un timeframe : indice que cette branche est inutile ou nuisible dans cette configuration.
+
+L'agent doit également comparer, si nécessaire, des modèles réentraînés avec et sans les timeframes concernés. Une ablation des entrées sur un modèle déjà entraîné ne suffit pas à établir le meilleur modèle possible.
+
+### Critère de sortie
+
+Un rapport distingue explicitement influence, valeur prédictive et valeur économique. Il propose la suite en fonction des mesures, et non d'une préférence architecturale.
+
+## Phase 6 — Smoke test d'entraînement
+
+Objectif : confirmer que l'architecture peut apprendre avant un run de 200K ou 500K.
+
+### Travaux automatiques
+
+1. Lancer un smoke test de 100 pas dans un processus détaché, avec un PID vérifié et des logs persistants.
+2. Vérifier que le processus ne dépend pas du shell qui l'a lancé.
+3. Enregistrer les losses, les distributions d'action, l'`explained_variance`, les erreurs numériques et les paramètres avant/après optimisation.
+4. Mesurer les variations des paramètres FiLM, si présents, et vérifier qu'elles ne sont ni nulles par absence de gradient, ni anormalement grandes.
+5. Comparer les sorties de la politique avant et après la mise à jour.
+6. Vérifier que le checkpoint produit peut être chargé par le chemin d'inférence correspondant.
+
+### Critères de sortie
+
+- Aucun NaN/Inf ou crash inexpliqué.
+- Les paramètres attendus sont effectivement mis à jour.
+- Les sorties restent finies et cohérentes.
+- Le chargement du checkpoint est reproductible.
+
+Si les critères échouent, l'agent corrige la cause puis relance le smoke test. Il ne passe pas directement à un entraînement long.
+
+## Phase 7 — PPO de validation, puis comparaison de modèles
+
+Objectif : mesurer si l'apprentissage PPO apporte une amélioration au-delà des baselines.
+
+### Ordre
+
+1. Un seul seed, sur le TRAIN validé, pour 200 000 pas au maximum dans cette phase.
+2. Comparaison avec une politique aléatoire dans le même environnement et sur les mêmes fenêtres.
+3. Rapport complet de santé : `explained_variance`, `action_std`, losses, stabilité numérique, diversité des actions, nombre de trades, exposition, sorties et résultats nets de coûts.
+4. Évaluation sur VAL, séparément des données d'entraînement.
+5. Comparaison avec le modèle supervisé et les baselines.
+6. Seulement si les critères sont satisfaits, exécuter la campagne multi-seed préenregistrée, avec des seeds distincts et une configuration figée.
+
+### Critère de sortie
+
+L'entraînement démontre une amélioration mesurable et stable par rapport aux baselines, pas simplement une politique qui produit davantage d'actions ou qui a une `explained_variance` positive.
+
+La durée doit être déterminée par un benchmark réel sur le pipeline complet. Le chiffre historique d'environ 36 pas/s provenait d'une action nulle et ne doit pas être considéré comme une garantie de débit pour l'entraînement réel.
+
+## Phase 8 — Évaluation finale et décision
+
+L'agent produit une décision parmi trois possibilités :
+
+A — Poursuivre vers un entraînement plus long
+
+Toutes les portes de qualité sont franchies, l'architecture est comprise, les baselines sont reproductibles et l'amélioration sur VAL est suffisamment robuste après coûts.
+
+B — Corriger l'architecture ou le pipeline
+
+Les tests montrent une fuite, un mauvais alignement temporel, une branche inutilisée, un contrat incohérent ou un entraînement qui n'apprend pas correctement.
+
+C — Changer d'horizon ou archiver l'approche
+
+Aucune configuration ne résiste aux validations, les résultats sont négatifs après frais ou l'amélioration n'est pas reproductible.
+
+Le TEST scellé ne sera utilisé qu'une fois l'architecture, les hyperparamètres et la règle de sélection figés. Après consultation, aucun nouveau réglage ne sera justifié par ce même TEST.
+
+## Phase 9 — Rapport final et reprise autonome
+
+À chaque porte franchie, l'agent met à jour un fichier de passation contenant :
+
+- commit de départ et commit courant ;
+- tests exécutés et résultats complets ;
+- statut de chaque feature et contrat causal ;
+- architecture et version de checkpoint ;
+- identifiants et empreintes des datasets ;
+- résultats des baselines, scans et ablations ;
+- coûts utilisés et statut de leur vérification ;
+- décision prise, justification et prochaine action autorisée.
+
+En cas d'arrêt de crédits, de machine ou de session, le prochain agent reprend depuis ce fichier et vérifie l'état réel du dépôt avant de continuer. Il ne rejoue pas aveuglément les étapes terminées.
+
+## Instruction consolidée à transmettre à l'agent
+
+# ADAN0 — Plan d'exécution autonome avec portes de validation
+
+## Mission
+
+Stabiliser et valider le pipeline ADAN0 avant tout entraînement long. Avancer automatiquement entre les phases tant que les critères sont satisfaits. Ne pas demander de confirmation pour les opérations ordinaires non destructives. Ne jamais supposer qu'une étape est terminée sans preuve.
+
+## Règles
+
+- Ne pas lancer de run long avant validation des contrats causaux, des données, des baselines, du chemin d'inférence et du smoke test.
+- Ne pas écraser les datasets, checkpoints, résultats historiques ni le TEST scellé.
+- Vérifier les processus existants avant tout lancement.
+- Conserver un journal de reprise avec commandes, codes de sortie, commits, artefacts et critères validés.
+- Trois tentatives ciblées maximum par cause ; ensuite, produire un rapport de blocage.
+- Ne pas synchroniser d'autres environnements tant que le pipeline ADAN0 principal n'est pas stabilisé.
+- Ne pas prétendre avoir vérifié des frais réels sans preuve issue de la configuration ou du compte.
+
+## Phase 0 — État du dépôt
+
+1. Relever git status, git log -5 et le commit courant.
+2. Vérifier l'état des modifications FiLM/cascade et les éventuels fichiers parasites.
+3. Exécuter les tests `test_grouped_perception.py` et `test_feature_availability_contract.py`, sorties complètes.
+4. Auditer le code réellement présent dans `feature_extractors.py`, notamment les fusions, la cross-attention et le pooling.
+5. Tracer le chemin des tenseurs jusqu'à la politique et au critic.\
+   Critère : état du dépôt explicable, tests exécutés, chemin de calcul documenté.
+
+## Phase 1 — Audit des features
+
+1. Inventorier les 86 nouvelles colonnes et les relier au registre, contrat, layout.names, vecteur d'entrée et consommateur.
+2. Classer chaque feature VERIFIED, UNKNOWN ou FAILED avec preuve.
+3. Exécuter les tests de causalité par mutation des barres futures.
+4. Vérifier ordre, dimensions et cohérence entre génération, entraînement, évaluation et inférence.
+5. Remplacer les valeurs silencieuses 0.0 des champs inconnus par un refus explicite de l'état.
+6. Vérifier les frontières de clôture 5m/1h/4h.\
+   Critère : aucune feature utilisée n'est UNKNOWN ou FAILED ; tous les contrats passent.\
+   Si une feature échoue, la corriger ou l'exclure, puis refaire les tests.
+
+## Phase 2 — Architecture multi-TF
+
+1. Documenter les séquences natives et leurs transformations, le pooling, la fusion et les sorties.
+2. Vérifier que l'architecture auditée est réellement appelée par le chemin d'inférence et l'entraînement.
+3. Si FiLM est présent, tester gradients, variations mesurables de paramètres pendant l'optimisation et sensibilité des sorties.
+4. Vérifier la compatibilité architecture/checkpoint.\
+   Critère : chemin d'exécution démontré, dimensions cohérentes, modules actifs et testés.\
+   Ne pas imposer une nouvelle architecture avant d'avoir établi le diagnostic.
+
+## Phase 3 — Baselines P0
+
+1. Vérifier sources, dates, gaps, doublons et qualité des datasets.
+2. Vérifier le timing closed-bar, le prix de décision et le prix d'exécution.
+3. Calculer hold, random et fixed-stop sur au moins 100 fenêtres de 500 pas, sur TRAIN vérifié.
+4. Désactiver patience_bonus et documenter les hypothèses de frais/slippage.
+5. Écrire une ligne JSON par politique et un rapport consolidé.\
+   Critère : résultats reproductibles, données correctement séparées, timing testé.
+
+## Phase 4 — Scan de scénarios
+
+1. Construire TRAIN et VAL séparément avec stride diagnostique 7, dans des répertoires dédiés ; ne jamais écraser train_v1/val_v1.
+2. Mesurer le nombre de fenêtres et d'états distincts.
+3. Figer la grille avant lecture : phase horaire, tendance 4h, bucket ATR, horizon et stops, incluant 4 % et 5 % si compatibles avec le contrat de risque.
+4. Sur TRAIN, retenir les cellules avec EV nette > 0, borne basse IC95 > 0 et au moins 200 états distincts ; utiliser un bootstrap par blocs temporels.
+5. Vérifier chaque cellule sur VAL 2022 et VAL 2023 séparément, si les périodes sont disponibles.\
+   Critère : résultats reproductibles, coûts explicites, validation séparée.\
+   Si aucune cellule ne tient, ne pas forcer de résultat positif.
+
+## Phase 5 — Ablation multi-TF
+
+Sur un jeu fixe de fenêtres réelles, mêmes observations et même checkpoint, comparer :\
+A) 5m+1h+4h ; B) 5m+4h ; C) 5m+1h ; D) 5m seul.\
+Masquer les branches conformément à la normalisation ; ne pas remplacer arbitrairement par zéro.\
+Mesurer les écarts de sorties d'action, décisions, valeurs du critic, fréquence des trades, performance nette de coûts et drawdown.\
+Distinguer influence du signal et utilité économique. Si nécessaire, comparer aussi des modèles réentraînés avec les mêmes conditions.\
+Critère : rapport indiquant ce que le modèle utilise et si chaque timeframe apporte une valeur reproductible.
+
+## Phase 6 — Smoke test
+
+Lancer 100 pas dans un processus détaché, vérifier PID, logs, erreurs numériques, pertes, sorties, mise à jour des paramètres et chargement du checkpoint.\
+Si FiLM est présent, mesurer param_delta et vérifier que masquer le module change les sorties.\
+Critère : pas de crash/NaN/Inf, mise à jour effective, checkpoint rechargeable.
+
+## Phase 7 — PPO de validation
+
+Un seul seed, maximum 200 000 pas, sur le TRAIN vérifié ; comparer avec random dans le même environnement.\
+Enregistrer explained_variance, action_std, losses, NaN/Inf, diversité d'actions, trades, exposition, sorties et résultats nets de coûts.\
+Évaluer sur VAL sans modifier les règles après consultation.\
+Ne lancer la campagne multi-seed que si le modèle dépasse les baselines de façon reproductible.
+
+## Phase 8 — Décision
+
+Choisir et justifier une seule issue :\
+A) poursuivre vers un run long ;\
+B) corriger architecture/données/pipeline ;\
+C) changer d'horizon ou archiver.\
+Ne pas ouvrir le TEST scellé avant gel de l'architecture et des règles de sélection.
+
+## Phase 9 — Passation
+
+Après chaque phase, écrire l'état des portes, commit, tests, artefacts, datasets, métriques, décisions et prochaine action autorisée.\
+En cas d'interruption, vérifier l'état réel avant reprise. Ne jamais relancer aveuglément une tâche déjà terminée.
+
+## Prochaine action
+
+Commencer par la Phase 0. Ne pas lancer d'entraînement long ni synchroniser d'autres environnements. Enchaîner automatiquement jusqu'à une porte bloquée ou la décision finale, puis produire un rapport final concis avec les preuves.
+
+Mon choix final : cet ordre est préférable à celui qui lance immédiatement le scan de scénarios ou le PPO 200K. Il vérifie d'abord que les features sont causales, que les données sont correctes et que le modèle testé est bien celui qui sera utilisé. C'est ce qui évite de dépenser les crédits sur des résultats impossibles à interpréter.# Plan final — ADAN0, itérations autonomes
+
+**Principe directeur** : séparer trois niveaux et ne jamais les mélanger.
+- **(a)** ce que le code fait réellement
+- **(b)** ce que le modèle apprend
+- **(c)** ce qui améliore les résultats hors échantillon, après frais
+
+Un test qui valide (a) ne valide pas (b). Un test qui valide (b) ne valide pas (c). Le critère final n'est pas « le réseau utilise le 1h/4h », c'est « ces informations apportent une amélioration reproductible après frais sur des données non utilisées pour choisir le modèle ».
+
+---
+
+## Phase 0 — Reprise (bloquante, ~1 h)
+
+**Aucune autre phase ne démarre tant que celle-ci n'est pas verte.**
+
+1. `git status` + `git log -1` → confirmer qu'aucune modification à moitié appliquée ne traîne. Le commit de la cascade FiLM a été interrompu sur solde négatif ; l'arbre peut être incohérent.
+2. Suite de tests complète, échecs autorisés, crash interdit :
+   - `test_grouped_perception.py` — sortie complète
+   - `test_feature_availability_contract.py` — sortie complète
+3. `git log -3 -- src/adan_trading_bot/agent/feature_extractors.py` + `grep AdaptiveAvgPool` → **vérifier que le patch cross-attention (`cross_1h_to_4h`, `cross_5m_to_1h`) est bien dans l'arbre courant**. Ne pas se fier au module imprimé plus tôt ni au journal : le PID 2353929 est mort depuis le 14 octobre, et les constats « torch.cat », « forward-fill », « pooling » peuvent porter sur une version périmée.
+4. `layout.names` : compter les noms contenant `candle_shapes` / `shape_` / `slope` / `range_ctx`. Le test synthétique prouve que `snapshot_values` contient les 86 noms — **pas** qu'ils sont dans `layout.names` du modèle réel. C'est cette différence qui dit si les 86 champs sont dans le modèle ou seulement dans une fonction qu'il n'utilise pas.
+5. Auditer les 86 nouvelles colonnes : combien VERIFIED, combien UNKNOWN. **Si UNKNOWN > 0 → retirer, re-tester, re-commiter.** Le « 88 → 174 » est une dette tant que ce point n'est pas tranché, pas un progrès.
+6. `_extract_shape_vec` : remplacer le remplacement par `0.0` par un **refus d'état** (violation de la règle : inconnu ≠ zéro).
+7. Vérifier que la cascade FiLM est dans le forward pass réellement appelé par la policy, pas seulement dans un module de perception isolé.
+
+**Critère de sortie Phase 0** : tout vert. Sinon → l'agent s'arrête, rapporte l'échec exact, ne passe pas à la Phase 1. Un seul retry par test échoué avant rapport.
+
+---
+
+## Phase 1 — Datasets (détaché, nohup + setsid + PID)
+
+Ne pas toucher `train_v1` / `val_v1`. Sorties sous nouveau nom.
+
+1. `build_plan_dataset` **TRAIN**, stride **7** (copremier à 12 → couvre les 12 phases horaires), `--diagnostic-unverified-fees`, sortie hors `train_v1/val_v1`. Attendu : ~560 000 paires État×Plan, ~46 000 états effectifs (pas de duplication déguisée).
+2. `build_plan_dataset` **VAL**, stride 7, mêmes options.
+3. Ajouter SL **+4 %** et **+5 %** à la grille de plans — **fixée avant lecture**. Les anciens logs PPO montrent des stops à −5,0/−5,7 % : c'est la règle du compte (4 % risque × 80 % position ≈ 5 %). System-One plafonne à 3 % et n'a jamais exploré ce stop. Frais = 0,5/5 ≈ 0,10 R, pas 0,42 R à 1,2 % — l'écart vient de la largeur du stop, pas d'un réglage.
+4. Manifest daté + SHA256 des datasets.
+
+**Critère de sortie** : datasets + manifest + comptes cohérents. Sinon → rapport, stop.
+
+---
+
+## Phase 2 — Scan de scénarios (répond à « est-ce que le signal existe quelque part »)
+
+Grille d'axes **figée avant lecture** :
+- phase horaire (12)
+- tendance 4h (3)
+- bucket ATR (3)
+- horizon (3)
+- SL (5) → **~1 620 cellules**
+
+**Règle TRAIN figée avant lecture** : EV nette > 0 **et** borne basse IC95 > 0, **≥ 200 états distincts**.
+
+Puis évaluation **VAL 2022 seule**, puis **VAL 2023 seule**. Une cellule n'est retenue que si elle reste positive sur **les deux** VAL séparément — parmi 1 620 cellules, des dizaines passent TRAIN par hasard ; la double validation sépare le hasard du signal.
+
+**Sortie** : table des cellules survivantes avec comptes, EV, IC, et concentration par phase / tendance / ATR.
+
+**Critère de sortie** : au moins une cellule survit sur les deux VAL. Sinon → NO-GO propre, changer d'horizon avant de dépenser plus de calcul. Ne pas « ajuster les frais pour faire passer ».
+
+---
+
+## Phase 3 — PPO santé + ablation (1 seed, 200K pas, ~1,5 h à 36 pas/s)
+
+1. PPO **1 seed**, **vrai TRAIN**, **200 000 pas**, même environnement qu'une politique **aléatoire** de référence. Arrêt **sur santé uniquement**, pas sur performance.
+2. **7 indicateurs de santé** (seuils figés avant) :
+   - explained_variance > 0
+   - action_std variable
+   - au moins un SELL_EXIT exécuté
+   - aucun NaN/Inf
+   - distribution complète des actions
+   - nombre de transactions + exposition
+   - net après frais
+3. **Ablation multi-TF** sur checkpoint et lot de données fixes, mêmes fenêtres, même ordre :
+   - **A** = 5m + 1h + 4h (référence)
+   - **B** = 5m + 4h (sans 1h)
+   - **C** = 5m + 1h (sans 4h)
+   - **D** = 5m seul
+   
+   Masquage **cohérent avec la normalisation** — pas de remplacement arbitraire par zéro (zéro peut être une valeur valide ou hors distribution). Mesurer Δ(logits/probas d'action), Δ(distribution d'actions), Δ(critic, écart numérique pas seulement signe), Δ(décisions).
+4. **Masquage avec fenêtres réelles d'une autre date** (pas des zéros) — seul test qui tranche si le multi-TF est décoratif.
+5. Vérifier que les trades du PPO se concentrent dans les cellules survivantes du scan Phase 2.
+
+**Critère de sortie Phase 3** : santé verte **et** Δ ablation non nul **et** concentration dans les cellules du scan. Si santé rouge → corriger avant tout. Si Δ ≈ 0 partout → la fusion actuelle est ornementale ; inspecter le chemin complet des tenseurs avant d'implémenter une vraie cross-attention. Si concentration nulle → le PPO n'apprend pas ce que le scan a trouvé.
+
+---
+
+## Phase 4 — Porte de décision
+
+| Condition | Action |
+|---|---|
+| Cellule VAL stable **et** santé PPO verte **et** concentration OK | Entraîner (supervisé + PPO) sur cette zone |
+| Cellule VAL ne tient pas | NO-GO propre, changer d'horizon avant plus de calcul |
+| Santé PPO rouge | Corriger, ne pas lancer de run long |
+| Δ ablation ≈ 0 | Inspecter fusion ; cross-attention seulement si justifiée par la mesure, pas par principe |
+
+**Aucun 500K avant que Phase 4 dise oui sur les trois axes : architecture, frais, protocole d'évaluation.**
+
+---
+
+## Protocole d'itération (l'agent suit sans nous)
+
+- **Une phase à la fois.** Aucune phase ne démarre si le critère de la précédente n'est pas vert.
+- **Après chaque phase**, l'agent écrit : ce qui a été fait, SHA git, résultat des tests, une ligne JSON par métrique, décision (continue / stop).
+- **Si critère non atteint** → l'agent s'arrête, rapporte, **n'improvise pas** de phase suivante ni de « contournement ».
+- **Un seul retry** par test échoué avant rapport.
+- **Pas de rapport intermédiaire** pendant un run détaché ; relire au plus toutes les 30 min, sortie complète seulement à la fin.
+- **Jamais** : ajuster les frais pour rendre l'EV positive, lancer un run long sur un état de code non vert, mélanger (a)/(b)/(c) dans une conclusion.
+
+---
+
+## Corrections à intégrer à mon analyse précédente
+
+Le texte que tu as collé corrige trois points que j'avais affirmés trop vite et que je retire :
+
+1. **« Cross-attention non implémentée »** — le module imprimé montre `cross_1h_to_4h` et `cross_5m_to_1h`, sans pooling dans `tf_convs`. À vérifier dans l'arbre courant avant de conclure. Le PID 2353929 est mort depuis le 14 octobre — mes références à un run « en cours » étaient périmées.
+2. **« 1h/4h forward-fillés »** — contredit par les chunks natifs (912 et 521 lignes) et par le test de frontière 07:55 → 08:00 qui passe pour le 1h. À re-vérifier, pas à affirmer.
+3. **« Multi-TF décor »** — seul le masquage avec des fenêtres réelles d'une autre date tranche. La concaténation peut être inefficace sans que le multi-TF soit absent.
+
+Ce qui **reste valide** : le docstring qui annonce autre chose que ce que fait le code est un problème de contrat ; l'audit VERIFIED/UNKNOWN des 86 colonnes est bloquant ; le smoke test seul ne valide pas la généralisation ; l'EV −0,18 R à 0,50 % RT est un signal défavorable qui ne devient pas positif parce que l'architecture est corrigée ; 356 % annualisé sur petit capital et courte période n'est pas une preuve de reproductibilité.
+
+**Verdict** : le plan ci-dessus est exécutable en itérations autonomes. La Phase 0 est la seule qui demande une vérification manuelle rapide (sortie de `layout.names` et présence du patch) — c'est elle qui dit si les 86 champs sont réellement dans le modèle ou seulement dans une fonction qu'il n'utilise pas.Ce que j’ai collé plus haut contient trois points que je retire ou nuance, et ils changent le plan.
+
+« 86 colonnes UNKNOWN, donc Z contaminé » n’est pas établi. Le journal montre que l’agent a changé i = 300 en i = 400 dans deux tests et dans relation_graph. C’est cohérent avec un simple manque d’historique : la pente 4h sur 6 clôtures demande environ 288 barres 5m. Mais modifier des indices pour faire passer un test n’est acceptable que si la cause est confirmée et si le test de mutation couvre encore les nouveaux champs.
+Plus grave : les 86 champs ne sont probablement pas dans le modèle. Ils sont dans snapshot_values et dans l’ancienne fonction snapshot_to_z_features. Le modèle entraîné construit son layout à partir de contract.eligible_names(), donc du registre, et le registre n’a aucune entrée de forme de bougie hors des config.*. Il faut les déclarer au registre et les prouver par mutation du futur.
+Le résultat négatif de l’analyse prudente reste valable : sensibilité et utilité sont deux choses. Un modèle qui réagit au masquage du 4h n’est pas forcément meilleur grâce à lui. Le juge est une amélioration hors échantillon, après frais.
+Plan final, itératif et autonome
+
+Une seule dépendance externe : recharger les crédits. La lecture des frais réels est optionnelle : tout est marqué fee_verified=false, et la phase finale reste en papier.vérifie que la cascade FiLM est dans le forward pass et mesure la sensibilité par ablation, mais il ne garantit pas encore que les 1h/4h sont des running containers agrégés depuis le 5m courant — sans quoi on valide « 5m après 1h après 4h » au lieu de « 5m dans 1h dans 4h ». Il faut ajouter en Phase 0 trois tests de nesting temporel (open de la 1h = 11:00 à 11:05, running_high couvrant 11:00–11:05, sweep mis à jour à la 5m courante) et en Phase 3 deux variantes d'ablation (E : barres complètes au lieu de running ; F : shuffle temporel du 1h/4h), avec arrêt si l'un échoue. Le critère final reste : nesting temporel prouvé, sensibilité d'ablation mesurée, et amélioration reproductible après frais sur données non utilisées pour choisir le modèle — sinon pas de 500K.
+
+RÈGLES (fixes, jamais modifiées après lecture d'un résultat)
+BTC seul. Spot : BUY / SELL_EXIT / HOLD. Aucun ordre réel, aucun secret écrit. Frais 0,50 % A/R inchangés. TEST lu une fois, en phase F seulement.
+État : data/observability/AUTO_STATE.json = {phase, iteration, status(PENDING|RUNNING|PASS|FAIL), result, next}.
+Chaque itération : lis l'état → fais UNE étape → écris le résultat → commit → continue.
+Jobs longs : setsid nohup + PID + log. Un job lourd à la fois (RAM limitée). Relecture ≤ 1 fois / 30 min.
+Job mort : lis les 50 dernières lignes de son log, classe la cause (mémoire, exception, kill), relance UNE fois avec reprise ; sinon FAIL et branche.
+Max 3 itérations par phase. Deux FAIL consécutifs = résultat NÉGATIF enregistré, on prend la branche. Aucune modification de test pour le faire passer sans cause écrite.
+Aucune nouvelle fonctionnalité hors plan. Sorties minimales.
+
+PHASE R — Reprise (1 itération)
+ 1. git status/log ; tous les tests jusqu'au bout.
+ 2. Cause des échecs (i=300) : imprime l'intégrité du snapshot à 300 et à 400. Si c'est l'historique, garde 400 et ajoute un test de mutation couvrant les nouveaux champs.
+ 3. Déclare les 86 noms au registre (source nested_state_builder), mutation du futur (barres futures ×7, valeur à t inchangée) : VERIFIED seulement si OK.
+ 4. Reconstruis layout ; assert : chaque nom VERIFIED est dans layout.names ; aucun 0.0 de substitution (refus d'état).
+ 5. git log -3 sur feature_extractors.py : le patch cross-attention/sans pooling est-il dans l'arbre courant ?
+ Sortie : tests verts + nombre de noms de forme dans layout.names. Les anciens datasets sont invalides (hash du registre) : reconstruction en D.
+
+PHASE D — Données (détachée)
+ TRAIN et VAL, stride 7, --diagnostic-unverified-fees, sortie hors train_v1/val_v1. Grille SL ajoutée (4 % et 5 %, drapeau de manifeste, plafond ATR relevé pour cette variante seulement), fixée avant lecture.
+ Sortie : manifestes avec comptes exacts ; oracle scalaire 0 divergence sur 1 000 décisions par split ; chaque phase horaire (12) ≥ 5 % des états.
+
+PHASE S — Scan de scénarios (la réponse à « existe-t-il un cas gagnant ? »)
+ Axes figés : phase horaire (12) × tendance 4h (3) × ATR (3) × horizon (3) × SL (5).
+ Critère TRAIN : EV nette > 0 ET borne basse IC95 (bootstrap par blocs de jours) > 0 ET ≥ 200 états distincts.
+ Garde contre le hasard : 200 permutations des résultats entre états dans TRAIN, ne garde que si le nombre de cellules qui passent dépasse le 95e centile du nul.
+ Validation : cellule retenue seulement si EV nette > 0 sur VAL 2022 ET sur VAL 2023 séparément.
+ Branches :
+   ≥ 1 cellule survit → phase M et P sur cette zone.
+   aucune → UNE itération avec horloge de décision 1h (même grille, même protocole). Toujours aucune → rapport NÉGATIF final avec les preuves, arrêt.
+
+PHASE M — Modèle supervisé (3 seeds, cascade vs plat)
+ Baselines : A plan seul ; B état tiré d'une date ≥ 7 jours plus loin ; C masquage par groupe avec fenêtres réelles.
+ Succès : bat A sur la NLL VAL (IC par blocs) sur ≥ 2 seeds sur 3, B dégrade nettement, et la sélection du décile supérieur a EV nette VAL > 0 (borne basse > 0).
+ Mesure FiLM : param_delta sur les poids FiLM > 0 ; la sortie change quand on masque la cascade.
+ Échec : correction d'entrée ou d'objectif (jamais la taille du run), max 2 itérations.
+
+PHASE P — PPO (en alternance avec M, jamais en parallèle)
+ 1. P0 sur le VRAI TRAIN (data/processed/indicators/train/BTCUSDT_BINANCE) : 100 fenêtres de 500 pas, hold / aléatoire / stop fixe, patience_bonus off (nouveau drapeau env.patience_bonus). Si always-HOLD bat l'aléatoire : reward mal posé, corriger avant tout run.
+ 2. 1 seed, 200k pas, comparaison à l'aléatoire dans le même environnement, 7 indicateurs de santé + distribution complète des actions, pertes, NaN, trades, sorties. Arrêt sur santé seulement.
+ 3. Masquage avec fenêtres réelles d'une autre date, mesuré sur le résultat de 100 fenêtres VAL (IC par blocs), pas sur l'écart de sortie.
+ Succès : bat l'aléatoire ET always-HOLD sur VAL, trades concentrés dans les cellules de S.
+
+PHASE F — Finale (seulement si une zone survit à S et que M ou P réussit)
+ Règles gelées. UNE lecture de TEST. Backtest barre par barre avec contrat spot, vigie et coûts configurés. Rapport : EV, profit factor, drawdown, trades/jour, par année, fee_verified=false.
+ Papier 2 semaines avant tout capital ; lecture des frais réels requise à ce moment.
+ Aucun ajustement après lecture du TEST.
+Pourquoi cet ordre
+R avant tout, parce que si les 86 champs ne sont pas dans layout, aucun entraînement ne les utilise.
+S avant M et P : c’est le seul test qui répond à ta question et il coûte moins qu’un entraînement. Les 1 600 cellules produisent des gagnantes par hasard, d’où le test des permutations et la validation sur deux années séparées.
+La grille de SL à 4 % et 5 % est celle que ton compte impose (4 % de risque × environ 80 % d’allocation). System-One s’est limité à 3 %. À 5 %, les frais pèsent 0,10 R au lieu de 0,42 R, ce qui change l’arithmétique.
+Une branche d’échec propre à chaque phase : un agent qui ne peut pas décider seul tourne en rond, et c’est ce que tu veux éviter.

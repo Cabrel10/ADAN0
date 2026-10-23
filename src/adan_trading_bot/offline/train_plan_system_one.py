@@ -215,7 +215,7 @@ def main():
     if pd.Timestamp(tr_m['end']) >= pd.Timestamp(va_m['start']): raise ValueError('TRAIN must precede VAL')
     norm = Standardizer(tr_t); tr_t, va_t = norm(tr_t), norm(va_t)
 
-    perception = GroupedRelationalPerception(layout, graph, contract).to(device)
+    perception = GroupedRelationalPerception(layout, graph, contract, flat=args.flat).to(device)
     core = PlanJudgmentCore().to(device)
     params = list(perception.parameters()) + list(core.parameters())
     opt = torch.optim.AdamW(params, lr=args.lr, weight_decay=args.weight_decay)
@@ -227,6 +227,7 @@ def main():
               'val_manifest': va_m['plans_sha256'], 'registry_sha256': tr_m['registry_sha256'], 'torch': torch.__version__,
               'market': market.market, 'market_contract_sha256': market.sha256(),
               'action_space_contract_sha256': market.action_space_sha256(), 'fee_verified': market.fee_verified,
+              'perception_version': perception.perception_version,
               'planned_example_presentations': planned_example_presentations,
               'steps_unit': 'optimizer_updates_not_unique_examples', 'experiment_500k_authorized': False,
               'params': sum(p.numel() for p in params), 'train_plans': len(tr['outcome']), 'val_plans': len(va['outcome'])}

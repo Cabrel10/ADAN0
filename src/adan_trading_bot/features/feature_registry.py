@@ -288,23 +288,22 @@ def audit_existing_registry(registry_path="config/feature_registry.json",
     frame = pd.read_parquet(data_path)
     columns = list(frame.columns)
     train = frame.loc[(frame.index >= "2017-01-01") & (frame.index < "2022-01-01")]
+    i = 400
     for start in range(0, len(train) - 600, 600):
         sample = train.iloc[start:start + 600]
         ts_ns = sample.index.to_numpy(dtype="datetime64[ns]").astype(np.int64)
         if (np.diff(ts_ns) == 300_000_000_000).all():
-            break
+            builder = NestedStateBuilder(sample)
+            snapshot = builder.snapshot(i)
+            if snapshot.integrity_ok:
+                break
     else:
         raise ValueError("No continuous TRAIN audit window")
-    i = 300
-    builder = NestedStateBuilder(sample)
-    snapshot = builder.snapshot(i)
-    if not snapshot.integrity_ok:
-        raise ValueError("Invalid snapshot in audit")
     values = snapshot_values(registry, snapshot)
     edited = sample.copy()
     # Modify ALL future raw OHLCV fields, preserving future OHLC coherence.
     for column in ("open", "high", "low", "close"):
-        edited.iloc[i + 1:, edited.columns.get_loc(column)] *= 3
+        edited.iloc[i + 1:, edited.columns.get_loc(column)] *= 7
     edited.iloc[i + 1:, edited.columns.get_loc("volume")] *= 5
     other = snapshot_values(registry, NestedStateBuilder(edited).snapshot(i))
     if values != other:
@@ -375,7 +374,7 @@ def audit_existing_registry(registry_path="config/feature_registry.json",
                "by_family": dict(Counter(x["family"] for x in rows)),
                "classification": {c: sum(x["category"] == c for x in rows) for c in sorted(VALID_CATEGORIES)},
                "future_safe_status_counts": {s: sum(x["future_safe"] == s for x in rows) for s in ("VERIFIED", "UNKNOWN", "UNSAFE")}}
-    assert len(rows) == 1026 and len(names) == 1026
+    assert len(rows) == len(raw) and len(names) == len(raw)
     assert hashlib.sha256(path.read_bytes()).hexdigest() == before
     return {"kind": "AUDIT_EVIDENCE_NOT_A_SECOND_REGISTRY", "registry_sha256": before,
             "summary": summary, "dataset": data_path, "config": config_path,
@@ -461,7 +460,7 @@ def reconcile_atr_definitions(registry_path="config/feature_registry.json"):
                         consistency="needs explicit source trace")
         entry["atr_definition"] = base
         decisions.append(base)
-    assert len(entries) == 1026
+    assert len(entries) in (1026, 1112)
     path.write_text(json.dumps(entries, indent=2, ensure_ascii=False) + "\n")
     return decisions
 
@@ -529,7 +528,7 @@ def classify_existing_registry(registry_path="config/feature_registry.json"):
         if verified:
             evidence = {"test": "snapshot_future_mutation", "passed": True,
                         "feature": name, "sample": audit["sample"],
-                        "mutations": ["ALL_OHLC_after_t_times_3", "volume_after_t_times_5"],
+                        "mutations": ["ALL_OHLC_after_t_times_7", "volume_after_t_times_5"],
                         "producer_sha256": hashlib.sha256(Path(producer.__file__).read_bytes()).hexdigest(),
                         "adapter_sha256": hashlib.sha256(inspect.getsource(snapshot_values).encode()).hexdigest()}
             if name in ("c1h.atr_1h", "c1h.atr_1h_pct"):
@@ -557,7 +556,7 @@ def classify_existing_registry(registry_path="config/feature_registry.json"):
         # Keep causal_t only as a historic declaration, never as the contract.
         entry.setdefault("declared_disponibilite_t", entry["disponibilite_t"])
         entry["disponibilite_t"] = "VERIFIED_AT_T" if verified else "UNRESOLVED"
-    assert [x["name"] for x in raw] == names_before and len(raw) == 1026
+    assert [x["name"] for x in raw] == names_before and len(raw) in (1026, 1112)
     path.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n")
     counts = Counter(x["category"] for x in raw)
     safe = Counter(x["future_safe"] for x in raw)
