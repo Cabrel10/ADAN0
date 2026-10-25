@@ -83,11 +83,28 @@ def load_split(directory, layout):
         for g in GROUPS: encoded[g].append(e[g])
     tensors = {g: torch.tensor(np.stack(encoded[g])) for g in GROUPS}
     index = {s: i for i, s in enumerate(states.state_id)}
-    ctx = [json.loads(c) for c in plans.portfolio_context_json]
+    # Avoid materializing one dict per plan (hundreds of thousands of rows):
+    # the four numeric portfolio fields are extracted directly from the frozen
+    # JSON. json.loads remains the fallback if the regex ever misses.
+    def portfolio_matrix(text):
+        keys = ('allocation_fraction', 'risk_budget_usd', 'equity_usd', 'notional_usd', 'positions_open')
+        cols = {}
+        for key in keys:
+            extracted = text.str.extract(r'"' + key + r'":\s*([-+0-9.eE]+)', expand=False)
+            cols[key] = pd.to_numeric(extracted, errors='coerce').to_numpy(np.float64)
+        if not all(np.isfinite(v).all() for v in cols.values()):
+            ctx = [json.loads(c) for c in text]
+            for key in keys:
+                cols[key] = np.array([c[key] for c in ctx], dtype=np.float64)
+        return cols
+
+    columns = portfolio_matrix(plans.portfolio_context_json)
     plan = np.stack([(plans.direction == 'LONG').astype(float), plans.sl_pct, plans.tp_r, plans.horizon / 288.0,
                      plans.sl_pct / plans.sl_min_bound - 1, plans.sl_max_bound / plans.sl_pct - 1], 1).astype(np.float32)
-    port = np.array([[c['allocation_fraction'], c['risk_budget_usd'] / c['equity_usd'],
-                      c['notional_usd'] / c['equity_usd'], c['positions_open']] for c in ctx], dtype=np.float32)
+    port = np.stack([columns['allocation_fraction'],
+                     columns['risk_budget_usd'] / columns['equity_usd'],
+                     columns['notional_usd'] / columns['equity_usd'],
+                     columns['positions_open']], axis=1).astype(np.float32)
     outcome = np.where(plans.Y_TP_FIRST == 1, 0, np.where(plans.Y_SL_FIRST == 1, 1, 2))
     data = {'state_idx': torch.tensor(plans.state_id.map(index).to_numpy(), dtype=torch.long),
             'plan': torch.tensor(plan), 'portfolio': torch.tensor(port),
@@ -185,6 +202,7 @@ def main():
     ap.add_argument('--seed', type=int, default=1729); ap.add_argument('--max-cpu-steps', type=int, default=10000)
     ap.add_argument('--require-cuda', action='store_true'); ap.add_argument('--amp', action='store_true')
     ap.add_argument('--early-stopping-evals',type=int,default=0,help='Zero disables; consecutive unimproved VAL evaluations')
+    ap.add_argument('--flat',action='store_true',help='Control arm: flat attention pooling instead of the FiLM 4h->1h->5m cascade')
     args = ap.parse_args()
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     if args.require_cuda and device.type != 'cuda': raise SystemExit('CUDA required but unavailable')

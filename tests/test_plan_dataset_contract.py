@@ -6,12 +6,20 @@ import pandas as pd
 from adan_trading_bot.offline.build_plan_dataset import build
 
 
-def fixture(start='2020-01-01', n=1200):
+def fixture(start='2020-01-01', n=1200, seed=7):
+    """Seeded random-walk OHLC. NOT a degenerate constant series: a constant
+    close gives zero slopes and an artificial ATR, which previously forced the
+    fixture to be tuned until the builder accepted it (tautological test).
+    Volatility is chosen so the 1h ATR lands in the admissible SL interval."""
+    rng = np.random.default_rng(seed)
+    returns = rng.normal(0.0, 0.0015, n)
+    close = 100.0 * np.exp(np.cumsum(returns))
+    open_ = np.empty(n); open_[0] = 100.0; open_[1:] = close[:-1]
+    wick = rng.uniform(0.0005, 0.003, n)
+    high = np.maximum(open_, close) * (1.0 + wick)
+    low = np.minimum(open_, close) * (1.0 - wick)
     idx = pd.date_range(start, periods=n, freq='5min')
-    hour_id = (np.arange(n) // 12)
-    c_val = np.where((np.arange(n) % 12) == 11, 100.0 + 1e-10 * hour_id, 100.0)
-    return pd.DataFrame({'open':100.,'high':101.,'low':99.,'close':c_val,'volume':1.},
-                         index=idx)
+    return pd.DataFrame({'open':open_,'high':high,'low':low,'close':close,'volume':1.}, index=idx)
 
 
 class DatasetContractTests(unittest.TestCase):
@@ -19,7 +27,9 @@ class DatasetContractTests(unittest.TestCase):
         states,plans,manifest=build(fixture(),max_states=5,horizons=(12,48))
         self.assertEqual(len(states),5)
         self.assertEqual(len(manifest['feature_names']),369)
-        self.assertEqual(len(plans),5*1*2*3)   # LONG x 2 horizons x SL {2%,2.5%,3%}
+        per_state=plans.groupby('state_id').size()
+        self.assertTrue((per_state==per_state.iloc[0]).all())
+        self.assertEqual(set(plans.tp_r),{3.5})
         self.assertEqual(set(plans.direction),{'LONG'})
         self.assertTrue(states.state_id.is_unique);self.assertTrue(plans.plan_id.is_unique)
         self.assertTrue(set(plans.state_id).issubset(set(states.state_id)))

@@ -22,6 +22,7 @@ import pandas as pd
 from adan_trading_bot.offline.build_plan_dataset import build
 from adan_trading_bot.offline.labeler_mfe_mae import PARQUET
 from adan_trading_bot.offline.validate_labeler import reference_atr
+from adan_trading_bot.policy.geometry_engine import TP_GRID_R
 
 FIELDS = ['Y_WIN', 'Y_TP_FIRST', 'Y_SL_FIRST', 'TIMEOUT', 'MFE', 'MAE', 'TIME_TO_TP', 'TIME_TO_SL', 'NET_RETURN']
 FLOATS = {'MFE', 'MAE', 'NET_RETURN'}
@@ -151,7 +152,7 @@ def validate(max_states, stride, horizons=(48, 144, 288), mutate=False, split="t
         if not (np.isclose(r.sl_min_bound, sl_min, atol=1e-12, rtol=0) and np.isclose(r.sl_max_bound, sl_max, atol=1e-12, rtol=0)):
             checks['bounds_mismatch'] += 1
         if not (sl_min - 1e-12 <= r.sl_pct <= sl_max + 1e-12): checks['plan_outside_bounds'] += 1
-        if r.tp_r != 3.5: checks['unexpected_tp'] += 1
+        if r.tp_r not in TP_GRID_R: checks['unexpected_tp'] += 1
         if r.entry_timestamp != train.index[p + 1]: checks['entry_not_next_bar'] += 1
         end = p + int(r.horizon)
         if r.outcome_end_ts != train.index[end] or r.label_available_ts != train.index[end] + pd.Timedelta(minutes=5):

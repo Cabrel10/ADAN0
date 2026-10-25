@@ -19,21 +19,24 @@ import pandas as pd
 from adan_trading_bot.data.nested_state_builder import NestedStateBuilder
 from adan_trading_bot.features.feature_registry import get_feature_registry
 from adan_trading_bot.features.feature_availability_contract import FeatureAvailabilityContract, FeatureAvailabilityError
-from adan_trading_bot.policy.geometry_engine import generate_candidate_grid
+from adan_trading_bot.policy.geometry_engine import generate_candidate_grid, TP_GRID_R
 from adan_trading_bot.policy.risk_engine import load_micro_capital_regime, size_micro_position
 from adan_trading_bot.offline.labeler_mfe_mae import compute_plan_outcomes, PARQUET
 from adan_trading_bot.policy.market_contract import load_market_contract
 
 VERSION = 'plan-conditioned-spot-long-v2'
 RANGES = {'train': ('2017-01-01','2022-01-01'), 'val': ('2022-01-01','2024-01-01')}
+BUILD_CHUNK = 200          # decisions materialised per outcome batch (memory bound)
 
 
-def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,288), regime=None, market=None, count_only=False, asset="BTCUSDT", decision_timeframe="5m", extended_sl_grid=False):
+def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,288), regime=None, market=None, count_only=False, asset="BTCUSDT", decision_timeframe="5m", extended_sl_grid=False, tp_grid=(3.5,)):
     if asset not in ('BTCUSDT','DOGEUSDT') or decision_timeframe not in ('5m','1h','4h'):
         raise ValueError('Unsupported diagnostic asset/decision clock')
     if split not in RANGES: raise ValueError('TEST dataset construction/evaluation is not authorized')
     if max_states <= 0 or stride <= 0 or not horizons or any(not isinstance(h,int) or h <= 0 for h in horizons):
         raise ValueError('Positive sample/stride/integer horizons required')
+    if not tp_grid or any(tp not in TP_GRID_R for tp in tp_grid):
+        raise ValueError(f'TP grid must be a subset of frozen {TP_GRID_R}')
     if not frame.index.is_unique or not frame.index.is_monotonic_increasing:
         raise ValueError('Source clock must be unique and ordered')
     lo, hi = RANGES[split]
@@ -59,64 +62,71 @@ def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,
         candidates = [candidates[j] for j in np.linspace(0,len(candidates)-1,max_states,dtype=int)]
     grouped = {}
     for segment_id,i in candidates: grouped.setdefault(segment_id,[]).append(i)
-    state_rows, plan_rows, counters = [], [], {'selected_decisions':len(candidates),'integrity_veto':0,
+    state_rows, plan_chunks, counters = [], [], {'selected_decisions':len(candidates),'integrity_veto':0,
         'atr_unavailable_veto':0,'sl_interval_veto':0,'risk_veto':0}
     admitted_states = admitted_plans = 0
     for segment_id, indices in grouped.items():
         segment=segments[segment_id];b=NestedStateBuilder(segment)
-        pending_plans, pending_indices, pending_metadata = [], [], []
-        for i in indices:
-            # This is an explicitly synthetic flat micro-capital SCENARIO, not a
-            # claimed historical account ledger or 745 unknowns replaced by zeros.
-            portfolio=np.array([regime.initial_capital,0.,0.,0.,0.])
-            snapshot=b.snapshot(i,portfolio=portfolio)
-            if not snapshot.integrity_ok: counters['integrity_veto']+=1;continue
-            try: values=contract.materialize(snapshot,names)
-            except FeatureAvailabilityError: counters['atr_unavailable_veto']+=1;continue
-            state_id=f'{split}:{asset}:{snapshot.timestamp.isoformat()}'
-            admitted=[]
-            for direction in market.entry_directions:
-                for horizon in horizons:
-                    for candidate in generate_candidate_grid(snapshot,direction,availability_contract=contract,horizon=horizon,market_contract=market,extended_sl_grid=extended_sl_grid):
-                        sizing=size_micro_position(regime,regime.initial_capital,candidate.sl_pct, direction=candidate.direction, market_contract=market)
-                        if not sizing.ok: counters['risk_veto']+=1;continue
-                        context={'scenario':'SYNTHETIC_FLAT_INITIAL_MICRO_CAPITAL',
-                            'cash_usd':regime.initial_capital,'equity_usd':regime.initial_capital,
-                            'exposure_usd':0.,'positions_open':0,'trades_today':0,'cooldown_bars':0,
-                            'notional_usd':sizing.size_usd,'nominal_risk_usd':sizing.risk_usd,
-                            'risk_budget_usd':regime.initial_capital*regime.risk_per_trade,
-                            'allocation_fraction':sizing.f_applied,'min_order_usd':regime.effective_min_notional,
-                            'config_sha256':regime.config_sha256}
-                        candidate=replace(candidate,portfolio_state=context,execution_mode='CONDITIONAL_FILLED_NEXT_OPEN')
-                        assert candidate.admissible(market)
-                        admitted.append((candidate,context))
-            if not admitted: counters['sl_interval_veto']+=1;continue
-            admitted_states += 1; admitted_plans += len(admitted)
-            if count_only:
-                continue
-            state_rows.append({'state_id':state_id,'decision_open_ts':snapshot.timestamp,
-                'decision_close_ts':snapshot.timestamp+pd.Timedelta(minutes=5),
-                'segment_id':segment_id,'atr_available_at':snapshot.atr_1h.available_at,**values})
-            for plan,context in admitted:
-                pending_plans.append(plan);pending_indices.append(i)
-                pending_metadata.append({'state_id':state_id,'segment_id':segment_id,
-                    'sl_min_bound':plan.sl_min_bound,'sl_max_bound':plan.sl_max_bound,
-                    'tp_status':plan.tp_status,'portfolio_context_json':json.dumps(context,sort_keys=True)})
-        if pending_plans:
-            outcomes=compute_plan_outcomes(b,pending_indices,pending_plans,fees_rt=fees_rt,market_contract=market)
-            for number,(row,metadata) in enumerate(zip(outcomes,pending_metadata)):
-                row=dict(row);row.pop('portfolio_state')
-                row.update(metadata)
-                key='|'.join(str(row[x]) for x in ('state_id','direction','sl_pct','tp_r','horizon','execution_mode','portfolio_context_json'))
-                row['plan_id']=hashlib.sha256(key.encode()).hexdigest()
-                row['outcome_end_ts']=segment.index[pending_indices[number]+pending_plans[number].horizon]
-                row['label_available_ts']=row['outcome_end_ts']+pd.Timedelta(minutes=5)
-                row['fees_rt']=fees_rt
-                plan_rows.append(row)
+        # Bounded chunks: outcomes are materialised as compact DataFrames instead
+        # of one dict per plan row, keeping peak RSS independent of max_states.
+        for offset in range(0, len(indices), BUILD_CHUNK):
+            chunk = indices[offset:offset + BUILD_CHUNK]
+            pending_plans, pending_indices, pending_metadata = [], [], []
+            for i in chunk:
+                # This is an explicitly synthetic flat micro-capital SCENARIO, not a
+                # claimed historical account ledger or 745 unknowns replaced by zeros.
+                portfolio=np.array([regime.initial_capital,0.,0.,0.,0.])
+                snapshot=b.snapshot(i,portfolio=portfolio)
+                if not snapshot.integrity_ok: counters['integrity_veto']+=1;continue
+                try: values=contract.materialize(snapshot,names)
+                except FeatureAvailabilityError: counters['atr_unavailable_veto']+=1;continue
+                state_id=f'{split}:{asset}:{snapshot.timestamp.isoformat()}'
+                admitted=[]
+                for direction in market.entry_directions:
+                    for horizon in horizons:
+                        for candidate in generate_candidate_grid(snapshot,direction,availability_contract=contract,horizon=horizon,market_contract=market,extended_sl_grid=extended_sl_grid,tp_grid=tp_grid):
+                            sizing=size_micro_position(regime,regime.initial_capital,candidate.sl_pct, direction=candidate.direction, market_contract=market)
+                            if not sizing.ok: counters['risk_veto']+=1;continue
+                            context={'scenario':'SYNTHETIC_FLAT_INITIAL_MICRO_CAPITAL',
+                                'cash_usd':regime.initial_capital,'equity_usd':regime.initial_capital,
+                                'exposure_usd':0.,'positions_open':0,'trades_today':0,'cooldown_bars':0,
+                                'notional_usd':sizing.size_usd,'nominal_risk_usd':sizing.risk_usd,
+                                'risk_budget_usd':regime.initial_capital*regime.risk_per_trade,
+                                'allocation_fraction':sizing.f_applied,'min_order_usd':regime.effective_min_notional,
+                                'config_sha256':regime.config_sha256}
+                            candidate=replace(candidate,portfolio_state=context,execution_mode='CONDITIONAL_FILLED_NEXT_OPEN')
+                            assert candidate.admissible(market)
+                            admitted.append((candidate,context))
+                if not admitted: counters['sl_interval_veto']+=1;continue
+                admitted_states += 1; admitted_plans += len(admitted)
+                if count_only:
+                    continue
+                state_rows.append({'state_id':state_id,'decision_open_ts':snapshot.timestamp,
+                    'decision_close_ts':snapshot.timestamp+pd.Timedelta(minutes=5),
+                    'segment_id':segment_id,'atr_available_at':snapshot.atr_1h.available_at,**values})
+                for plan,context in admitted:
+                    pending_plans.append(plan);pending_indices.append(i)
+                    pending_metadata.append({'state_id':state_id,'segment_id':segment_id,
+                        'sl_min_bound':plan.sl_min_bound,'sl_max_bound':plan.sl_max_bound,
+                        'tp_status':plan.tp_status,'portfolio_context_json':json.dumps(context,sort_keys=True)})
+            if pending_plans:
+                outcomes=compute_plan_outcomes(b,pending_indices,pending_plans,fees_rt=fees_rt,market_contract=market)
+                rows=[]
+                for number,(row,metadata) in enumerate(zip(outcomes,pending_metadata)):
+                    row=dict(row);row.pop('portfolio_state')
+                    row.update(metadata)
+                    key='|'.join(str(row[x]) for x in ('state_id','direction','sl_pct','tp_r','horizon','execution_mode','portfolio_context_json'))
+                    row['plan_id']=hashlib.sha256(key.encode()).hexdigest()
+                    row['outcome_end_ts']=segment.index[pending_indices[number]+pending_plans[number].horizon]
+                    row['label_available_ts']=row['outcome_end_ts']+pd.Timedelta(minutes=5)
+                    row['fees_rt']=fees_rt
+                    rows.append(row)
+                if rows:
+                    plan_chunks.append(pd.DataFrame(rows))
     if count_only:
         return None, None, {'version':VERSION, 'split':split, 'count_only':True,'asset':asset,'decision_timeframe':decision_timeframe,
             'state_rows':admitted_states,'plan_rows':admitted_plans,'counters':counters,
-            'max_states':max_states,'stride_bars':stride,'horizons':list(horizons),'extended_sl_grid':bool(extended_sl_grid),
+            'max_states':max_states,'stride_bars':stride,'horizons':list(horizons),'extended_sl_grid':bool(extended_sl_grid),'tp_grid':list(tp_grid),
             'continuous_segments':len(segments),'feature_names':names,
             'registry_sha256':hashlib.sha256(Path('config/feature_registry.json').read_bytes()).hexdigest(),
             'market_contract':asdict(market),'market_contract_sha256':market.sha256(),
@@ -124,7 +134,7 @@ def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,
             'fees_rt_assumption':market.cost_rt,'seed':None,'test_touched':False,
             'training_authorized':False,'live_trading_authorized':False,
             'interpretation':'Exact admissible State×Plan cardinality using the SAME factory, feature and risk gates; no outcomes computed. Config fees are diagnostic unless account-verified.'}
-    states,plans=pd.DataFrame(state_rows),pd.DataFrame(plan_rows)
+    states,plans=pd.DataFrame(state_rows),(pd.concat(plan_chunks,ignore_index=True) if plan_chunks else pd.DataFrame())
     if states.empty or plans.empty: raise ValueError('No admitted states/candidates; never fabricate rows')
     if not states.state_id.is_unique or not plans.plan_id.is_unique: raise AssertionError('Duplicate state/plan IDs')
     if not set(plans.state_id).issubset(set(states.state_id)): raise AssertionError('Missing relational state')
@@ -136,13 +146,13 @@ def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,
     source = hashlib.sha256(inspect.getsource(compute_plan_outcomes).encode()).hexdigest()
     metadata={'version':VERSION,'split':split,'asset':asset,'decision_timeframe':decision_timeframe,'state_rows':len(states),'plan_rows':len(plans),
         'feature_names':names,'registry_sha256':hashlib.sha256(Path('config/feature_registry.json').read_bytes()).hexdigest(),
-        'micro_capital_regime':asdict(regime),'max_states':max_states,'stride_bars':stride,'horizons':list(horizons),'extended_sl_grid':bool(extended_sl_grid),
+        'micro_capital_regime':asdict(regime),'max_states':max_states,'stride_bars':stride,'horizons':list(horizons),'extended_sl_grid':bool(extended_sl_grid),'tp_grid':list(tp_grid),
         'counters':counters,'warmup_bars':warmup,'purged_tail_bars_per_segment':horizon_max+1,
         'continuous_segments':len(segments),'start':str(states.decision_open_ts.min()),'end':str(states.decision_open_ts.max()),
         'outcome_function_sha256':source,'fees_rt_assumption':fees_rt,'market_contract':{**__import__('dataclasses').asdict(market),'cost_rt':market.cost_rt,'min_sl_for_costs':market.min_sl_for_costs},'market_contract_sha256':market.sha256(),'action_space_contract_sha256':market.action_space_sha256(),
         'entry_assumption':'FILLED_AT_NEXT_OPEN_CONDITIONAL_ONLY_NOT_A_MAKER_FILL_MODEL',
         'portfolio_assumption':'EXOGENOUS_SYNTHETIC_FLAT_MICRO_SCENARIO_NOT_HISTORICAL_LEDGER',
-        'tp_status':'BASELINE_3_5R_ONLY_CONDITIONAL_TP_MAX_UNRESOLVED',
+        'tp_status':'BASELINE_3_5R_ONLY_CONDITIONAL_TP_MAX_UNRESOLVED' if tuple(tp_grid)==(3.5,) else 'FROZEN_TP_GRID_'+'_'.join(str(x) for x in tp_grid),
         'training_authorized':False,'live_trading_authorized':False,'test_touched':False,
         'seed':None,'selection':'deterministic evenly spaced causal decisions across authorized split',
         'versions':{'python':platform.python_version(),'numpy':np.__version__,'pandas':pd.__version__},
@@ -162,7 +172,11 @@ if __name__=='__main__':
     ap.add_argument('--asset',choices=('BTCUSDT','DOGEUSDT'),default='BTCUSDT')
     ap.add_argument('--decision-timeframe',choices=('5m','1h','4h'),default='5m')
     ap.add_argument('--extended-sl-grid',action='store_true',help='Include 4%% and 5%% SL grid points and lift ATR ceiling for this variant only')
+    ap.add_argument('--tp-grid',default='3.5',help='Comma-separated subset of frozen TP grid 1.5,2.5,3.5 (default 3.5 baseline only)')
     args=ap.parse_args()
+    tp_grid=tuple(float(x) for x in args.tp_grid.split(','))
+    if any(tp not in TP_GRID_R for tp in tp_grid) or not tp_grid:
+        ap.error(f'--tp-grid must be a subset of {TP_GRID_R}')
     output=args.output.resolve()
     if not output.is_relative_to(Path('/home/ubuntu/webapp')) or not output.parent.is_dir():raise ValueError('Output parent must exist within workspace')
     if output.exists():raise ValueError('Refuse overwriting versioned dataset directory')
@@ -183,7 +197,7 @@ if __name__=='__main__':
     code_hashes={str(path):hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in code_paths}
     source_path=PARQUET if args.asset=='BTCUSDT' else f'data/processed/{args.asset}_binance/{args.asset}_5m_featured.parquet'
     raw=pd.read_parquet(source_path,columns=['open','high','low','close','volume'])
-    states,plans,metadata=build(raw,split=args.split,max_states=args.max_states,stride=args.stride,market=market,count_only=args.count_only,asset=args.asset,decision_timeframe=args.decision_timeframe,extended_sl_grid=args.extended_sl_grid)
+    states,plans,metadata=build(raw,split=args.split,max_states=args.max_states,stride=args.stride,market=market,count_only=args.count_only,asset=args.asset,decision_timeframe=args.decision_timeframe,extended_sl_grid=args.extended_sl_grid,tp_grid=tp_grid)
     metadata['preflight']={'pid':os.getpid(),'free_disk_bytes':free_disk,'memory_available_bytes':memory_available}
     metadata['git_dirty']=bool(subprocess.check_output(['git','diff','--name-only']).strip())
     metadata['git_commit']=generation_commit

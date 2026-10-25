@@ -17562,7 +17562,7 @@
       ],
       "producer_sha256": "32a9ebc06cc64a980d4b82cf316e367684d5b2ad3ef9b5c3faf0593c850a14f4",
       "adapter_sha256": "ed9de1205c08a12dd6640395e6b1261ec52e09bf90cb7b044793afd581af4b62",
-      "canonical_source_sha256": "c9f58929c94dcdf28cd3fa19fd6783e76725fb52db4a9aa187993a007a18892c",
+      "canonical_source_sha256": "7734d54b6c2b3d5a60f34b40cd1fc27b3247494c991d7781931caafac5372352",
       "bridge_tests": "tests/test_canonical_atr_bridge.py: source identity, value-by-value equality, future and elapsed-current-hour mutations, warmup/gaps"
     },
     "declared_disponibilite_t": "causal_t",
@@ -17662,7 +17662,7 @@
       ],
       "producer_sha256": "32a9ebc06cc64a980d4b82cf316e367684d5b2ad3ef9b5c3faf0593c850a14f4",
       "adapter_sha256": "ed9de1205c08a12dd6640395e6b1261ec52e09bf90cb7b044793afd581af4b62",
-      "canonical_source_sha256": "c9f58929c94dcdf28cd3fa19fd6783e76725fb52db4a9aa187993a007a18892c",
+      "canonical_source_sha256": "7734d54b6c2b3d5a60f34b40cd1fc27b3247494c991d7781931caafac5372352",
       "bridge_tests": "tests/test_canonical_atr_bridge.py: source identity, value-by-value equality, future and elapsed-current-hour mutations, warmup/gaps"
     },
     "declared_disponibilite_t": "causal_t",

@@ -45,7 +45,17 @@ SL_MIN_BOUND = 0.012          # SL_MIN = max(1.20%, 1.0 × ATR_1h)
 SL_MAX_BOUND = 0.030          # SL_MAX = min(3.00%, 2.5 × ATR_1h)
 SL_ATR_MAX_MULT = 2.5
 TP_R_RATIO = 3.5              # exploratory Phase0b baseline, not an optimality claim
-TP_MIN_R = 3.5                # baseline
+TP_MIN_R = 3.5                # baseline (live selection remains 3.5R-only)
+# Frozen research grid. 1.5R/2.5R are NEVER admitted to live plan selection
+# (select_best_plan still requires TP_MIN_R); they exist so the dataset can
+# measure the TP<->hit-rate tradeoff instead of assuming 3.5R is achievable.
+TP_GRID_R = (1.5, 2.5, 3.5)
+TP_BASELINE_STATUS = "BASELINE_ONLY_TP_MAX_UNRESOLVED"
+TP_RESEARCH_STATUS = "FROZEN_RESEARCH_TP_GRID_1.5_2.5_3.5"
+
+
+def tp_status_for(tp_r: float) -> str:
+    return TP_BASELINE_STATUS if tp_r == TP_MIN_R else TP_RESEARCH_STATUS
 from adan_trading_bot.policy.market_contract import FEES_R_MAX, load_market_contract, MarketContractError
 FEES_RT_TAKER = 0.0040        # 0.40 % aller-retour (stress-test)
 FEES_RT_MAKER = 0.0008        # 0.08 % aller-retour (ordres limit post-only)
@@ -63,7 +73,7 @@ class PlanCandidate:
     atr_observation: Optional[object] = None
     sl_min_bound: Optional[float] = None
     sl_max_bound: Optional[float] = None
-    tp_status: str = "BASELINE_ONLY_TP_MAX_UNRESOLVED"
+    tp_status: str = TP_BASELINE_STATUS
     market: str = "SPOT"
 
     def admissible(self, market_contract=None):
@@ -73,7 +83,7 @@ class PlanCandidate:
                 and self.sl_min_bound is not None and self.sl_max_bound is not None
                 and math.isfinite(self.sl_pct) and math.isfinite(self.tp_r)
                 and self.sl_min_bound <= self.sl_pct <= self.sl_max_bound
-                and self.tp_r >= TP_MIN_R)
+                and self.tp_r in TP_GRID_R)
 
 
 @dataclass(frozen=True)
@@ -214,17 +224,21 @@ def compute_sl_bounds(atr_1h_pct: float, *, extended_sl_grid: bool = False) -> T
 
 def generate_candidate_grid(snapshot, direction: str, *, availability_contract,
                             horizon: int = 288, market_contract=None,
-                            extended_sl_grid: bool = False) -> List[PlanCandidate]:
-    """Provenance-bearing SL candidates; TP3.5R is baseline ONLY.
+                            extended_sl_grid: bool = False,
+                            tp_grid: Tuple[float, ...] = (TP_MIN_R,)) -> List[PlanCandidate]:
+    """Provenance-bearing SL/TP candidates.
 
-    No invented phase/regime TP_MAX. Conditional TP research is a later gate.
-    Warmup/gap or inadmissible SL interval means no candidate, not a zero ATR.
+    Default stays the single 3.5R baseline. Research callers may pass a subset of
+    the frozen TP_GRID_R; anything outside that grid is rejected, never invented.
     """
     from adan_trading_bot.policy.market_contract import load_market_contract
     market = market_contract or load_market_contract()
     market.require_direction(direction)          # SHORT under SPOT raises, never silently dropped
     if horizon <= 0:
         return []
+    if (not tp_grid or len(set(tp_grid)) != len(tp_grid)
+            or any(tp not in TP_GRID_R for tp in tp_grid)):
+        raise ValueError(f"TP grid must be a unique subset of frozen {TP_GRID_R}")
     try:
         fraction = _atr_pct_from_snapshot(snapshot, availability_contract)
         sl_min, sl_max = compute_sl_bounds(fraction, extended_sl_grid=extended_sl_grid)
@@ -237,10 +251,12 @@ def generate_candidate_grid(snapshot, direction: str, *, availability_contract,
     grid_points = (0.012, 0.015, 0.018, 0.020, 0.025, 0.030, 0.040, 0.050) if extended_sl_grid else (0.012, 0.015, 0.018, 0.020, 0.025, 0.030)
     sls = sorted(set([sl_min, sl_max] + [s for s in grid_points
                                      if sl_min <= s <= sl_max]))
-    plans = [PlanCandidate(direction, sl, TP_MIN_R, horizon=horizon, market=market.market,
+    plans = [PlanCandidate(direction, sl, tp, horizon=horizon, market=market.market,
                            portfolio_state=snapshot.portfolio.copy(),
                            atr_observation=snapshot.atr_1h,
-                           sl_min_bound=sl_min, sl_max_bound=sl_max) for sl in sls]
+                           sl_min_bound=sl_min, sl_max_bound=sl_max,
+                           tp_status=tp_status_for(tp))
+             for tp in sorted(tp_grid) for sl in sls]
     if not all(plan.admissible(market) for plan in plans):
         raise ValueError("Generated inadmissible candidate")
     return plans

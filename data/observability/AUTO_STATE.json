@@ -43,5 +43,155 @@
     "tests_passed": 37,
     "tests_failed": 0
   },
-  "next": "PHASE D — Build TRAIN and VAL datasets with stride 7, extended SL grid (4%, 5%), and verify manifests + scalar oracle + 12 hourly phases >= 5%"
+  "next": "PHASE D \u2014 Build TRAIN and VAL datasets with stride 7, extended SL grid (4%, 5%), and verify manifests + scalar oracle + 12 hourly phases >= 5%",
+  "pipeline": {
+    "run": {
+      "status": "started",
+      "updated_at": "2026-10-25T13:33:52+00:00",
+      "stages": "m",
+      "pid": 379554,
+      "mem_available": 842133504,
+      "config": {
+        "train_states": 8000,
+        "val_states": 6000,
+        "stride": 7,
+        "horizons": [
+          48,
+          144,
+          288
+        ],
+        "extended_sl_grid": true,
+        "tp_grid": [
+          1.5,
+          2.5,
+          3.5
+        ],
+        "train_dir": "data/plan_dataset/train_v2_stride7",
+        "val_dir": "data/plan_dataset/val_v2_stride7",
+        "oracle_states": 1000,
+        "scan_min_states": 200,
+        "scan_min_plans": 500,
+        "scan_bootstrap": 1000,
+        "scan_permutations": 200,
+        "scan_alpha": 0.05,
+        "seeds": [
+          1729,
+          2718,
+          3141
+        ],
+        "steps": 300,
+        "batch": 256,
+        "lr": 0.0003,
+        "model_root": "models/plan_system_one_v2",
+        "min_available_bytes": 367001600,
+        "min_combined_bytes": 1258291200
+      }
+    },
+    "D": {
+      "status": "done",
+      "updated_at": "2026-10-25T13:26:23+00:00",
+      "split": "val",
+      "directory": "data/plan_dataset/val_v2_stride7",
+      "states": 5934,
+      "plans": 359622,
+      "seconds": 456.1,
+      "counters": {
+        "selected_decisions": 6000,
+        "integrity_veto": 0,
+        "atr_unavailable_veto": 0,
+        "sl_interval_veto": 66,
+        "risk_veto": 0
+      },
+      "admitted_fraction": 0.989,
+      "phase_min_share": 0.0827,
+      "phase_count": 12,
+      "reachability": [
+        {
+          "tp_r": 1.5,
+          "horizon": 48,
+          "tp_first": 0.0208,
+          "sl_first": 0.0577,
+          "timeout": 0.9215,
+          "net_mean_R": -0.2054,
+          "n": 39958
+        },
+        {
+          "tp_r": 1.5,
+          "horizon": 144,
+          "tp_first": 0.0767,
+          "sl_first": 0.1586,
+          "timeout": 0.7647,
+          "net_mean_R": -0.204,
+          "n": 39958
+        },
+        {
+          "tp_r": 1.5,
+          "horizon": 288,
+          "tp_first": 0.1423,
+          "sl_first": 0.2641,
+          "timeout": 0.5935,
+          "net_mean_R": -0.2032,
+          "n": 39958
+        },
+        {
+          "tp_r": 2.5,
+          "horizon": 48,
+          "tp_first": 0.0046,
+          "sl_first": 0.0581,
+          "timeout": 0.9374,
+          "net_mean_R": -0.2048,
+          "n": 39958
+        },
+        {
+          "tp_r": 2.5,
+          "horizon": 144,
+          "tp_first": 0.0231,
+          "sl_first": 0.1615,
+          "timeout": 0.8154,
+          "net_mean_R": -0.202,
+          "n": 39958
+        },
+        {
+          "tp_r": 2.5,
+          "horizon": 288,
+          "tp_first": 0.0551,
+          "sl_first": 0.2728,
+          "timeout": 0.6721,
+          "net_mean_R": -0.1952,
+          "n": 39958
+        },
+        {
+          "tp_r": 3.5,
+          "horizon": 48,
+          "tp_first": 0.0015,
+          "sl_first": 0.0582,
+          "timeout": 0.9404,
+          "net_mean_R": -0.2046,
+          "n": 39958
+        },
+        {
+          "tp_r": 3.5,
+          "horizon": 144,
+          "tp_first": 0.0081,
+          "sl_first": 0.1618,
+          "timeout": 0.83,
+          "net_mean_R": -0.2004,
+          "n": 39958
+        },
+        {
+          "tp_r": 3.5,
+          "horizon": 288,
+          "tp_first": 0.023,
+          "sl_first": 0.2741,
+          "timeout": 0.7029,
+          "net_mean_R": -0.1898,
+          "n": 39958
+        }
+      ],
+      "oracle_states": 1000,
+      "oracle_divergences": {},
+      "oracle_contract_checks": {},
+      "oracle_report": "data/plan_dataset/val_v2_stride7/oracle_report.json"
+    }
+  }
 }
