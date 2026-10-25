@@ -195,21 +195,26 @@ def compute_geometry(
     )
 
 
-def compute_sl_bounds(atr_1h_pct: float) -> Tuple[float, float]:
+def compute_sl_bounds(atr_1h_pct: float, *, extended_sl_grid: bool = False) -> Tuple[float, float]:
     """
     Calcule les bornes d'admissibilité du Stop Loss (ORDRE 4A) :
       SL_MIN = max(1.20%, 1.0 × ATR_1h)
-      SL_MAX = min(3.00%, 2.5 × ATR_1h)
+      SL_MAX = min(3.00%, 2.5 × ATR_1h)   [standard]
+      Variante Phase D/S (extended_sl_grid=True) : SL_MAX = min(5.00%, 12.0 × ATR_1h)
+      pour explorer les stops 4 % et 5 % compatibles avec la règle du compte (4% risque x 80% alloc).
     """
     if not math.isfinite(atr_1h_pct) or atr_1h_pct < 0:
         raise ValueError("ATR must be an available finite fraction, not percent-points")
     sl_min = max(SL_MIN_BOUND, SL_ATR_MULT * atr_1h_pct)
-    sl_max = min(SL_MAX_BOUND, SL_ATR_MAX_MULT * atr_1h_pct)
+    max_bound = 0.050 if extended_sl_grid else SL_MAX_BOUND
+    atr_max_mult = 12.0 if extended_sl_grid else SL_ATR_MAX_MULT
+    sl_max = min(max_bound, atr_max_mult * atr_1h_pct)
     return sl_min, sl_max
 
 
 def generate_candidate_grid(snapshot, direction: str, *, availability_contract,
-                            horizon: int = 288, market_contract=None) -> List[PlanCandidate]:
+                            horizon: int = 288, market_contract=None,
+                            extended_sl_grid: bool = False) -> List[PlanCandidate]:
     """Provenance-bearing SL candidates; TP3.5R is baseline ONLY.
 
     No invented phase/regime TP_MAX. Conditional TP research is a later gate.
@@ -222,14 +227,15 @@ def generate_candidate_grid(snapshot, direction: str, *, availability_contract,
         return []
     try:
         fraction = _atr_pct_from_snapshot(snapshot, availability_contract)
-        sl_min, sl_max = compute_sl_bounds(fraction)
+        sl_min, sl_max = compute_sl_bounds(fraction, extended_sl_grid=extended_sl_grid)
     except (FeatureAvailabilityError, ValueError, AttributeError):
         return []
     # Cost feasibility: round-trip costs must stay <= FEES_R_MAX in R units.
     sl_min = max(sl_min, market.min_sl_for_costs)
     if sl_min > sl_max:
         return []
-    sls = sorted(set([sl_min, sl_max] + [s for s in (0.012, 0.015, 0.018, 0.020, 0.025, 0.030)
+    grid_points = (0.012, 0.015, 0.018, 0.020, 0.025, 0.030, 0.040, 0.050) if extended_sl_grid else (0.012, 0.015, 0.018, 0.020, 0.025, 0.030)
+    sls = sorted(set([sl_min, sl_max] + [s for s in grid_points
                                      if sl_min <= s <= sl_max]))
     plans = [PlanCandidate(direction, sl, TP_MIN_R, horizon=horizon, market=market.market,
                            portfolio_state=snapshot.portfolio.copy(),

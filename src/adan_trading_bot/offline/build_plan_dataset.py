@@ -28,7 +28,7 @@ VERSION = 'plan-conditioned-spot-long-v2'
 RANGES = {'train': ('2017-01-01','2022-01-01'), 'val': ('2022-01-01','2024-01-01')}
 
 
-def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,288), regime=None, market=None, count_only=False, asset="BTCUSDT", decision_timeframe="5m"):
+def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,288), regime=None, market=None, count_only=False, asset="BTCUSDT", decision_timeframe="5m", extended_sl_grid=False):
     if asset not in ('BTCUSDT','DOGEUSDT') or decision_timeframe not in ('5m','1h','4h'):
         raise ValueError('Unsupported diagnostic asset/decision clock')
     if split not in RANGES: raise ValueError('TEST dataset construction/evaluation is not authorized')
@@ -47,7 +47,7 @@ def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,
     if not names: raise ValueError('No verified named features')
     clock = frame.index.to_numpy(dtype='datetime64[ns]').astype(np.int64)
     cuts = np.r_[0,np.flatnonzero(np.diff(clock)!=300_000_000_000)+1,len(frame)]
-    warmup, horizon_max = max(288,max(horizons)), max(horizons)
+    warmup, horizon_max = max(NestedStateBuilder.MIN_BARS, max(horizons)), max(horizons)
     segments = [frame.iloc[start:end] for start,end in zip(cuts[:-1],cuts[1:])]
     candidates = [(segment_id,i) for segment_id,segment in enumerate(segments)
                   for i in range(warmup,len(segment)-horizon_max-1,stride)
@@ -77,7 +77,7 @@ def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,
             admitted=[]
             for direction in market.entry_directions:
                 for horizon in horizons:
-                    for candidate in generate_candidate_grid(snapshot,direction,availability_contract=contract,horizon=horizon,market_contract=market):
+                    for candidate in generate_candidate_grid(snapshot,direction,availability_contract=contract,horizon=horizon,market_contract=market,extended_sl_grid=extended_sl_grid):
                         sizing=size_micro_position(regime,regime.initial_capital,candidate.sl_pct, direction=candidate.direction, market_contract=market)
                         if not sizing.ok: counters['risk_veto']+=1;continue
                         context={'scenario':'SYNTHETIC_FLAT_INITIAL_MICRO_CAPITAL',
@@ -116,7 +116,7 @@ def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,
     if count_only:
         return None, None, {'version':VERSION, 'split':split, 'count_only':True,'asset':asset,'decision_timeframe':decision_timeframe,
             'state_rows':admitted_states,'plan_rows':admitted_plans,'counters':counters,
-            'max_states':max_states,'stride_bars':stride,'horizons':list(horizons),
+            'max_states':max_states,'stride_bars':stride,'horizons':list(horizons),'extended_sl_grid':bool(extended_sl_grid),
             'continuous_segments':len(segments),'feature_names':names,
             'registry_sha256':hashlib.sha256(Path('config/feature_registry.json').read_bytes()).hexdigest(),
             'market_contract':asdict(market),'market_contract_sha256':market.sha256(),
@@ -136,7 +136,7 @@ def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,
     source = hashlib.sha256(inspect.getsource(compute_plan_outcomes).encode()).hexdigest()
     metadata={'version':VERSION,'split':split,'asset':asset,'decision_timeframe':decision_timeframe,'state_rows':len(states),'plan_rows':len(plans),
         'feature_names':names,'registry_sha256':hashlib.sha256(Path('config/feature_registry.json').read_bytes()).hexdigest(),
-        'micro_capital_regime':asdict(regime),'max_states':max_states,'stride_bars':stride,'horizons':list(horizons),
+        'micro_capital_regime':asdict(regime),'max_states':max_states,'stride_bars':stride,'horizons':list(horizons),'extended_sl_grid':bool(extended_sl_grid),
         'counters':counters,'warmup_bars':warmup,'purged_tail_bars_per_segment':horizon_max+1,
         'continuous_segments':len(segments),'start':str(states.decision_open_ts.min()),'end':str(states.decision_open_ts.max()),
         'outcome_function_sha256':source,'fees_rt_assumption':fees_rt,'market_contract':{**__import__('dataclasses').asdict(market),'cost_rt':market.cost_rt,'min_sl_for_costs':market.min_sl_for_costs},'market_contract_sha256':market.sha256(),'action_space_contract_sha256':market.action_space_sha256(),
@@ -161,6 +161,7 @@ if __name__=='__main__':
     ap.add_argument('--count-only',action='store_true')
     ap.add_argument('--asset',choices=('BTCUSDT','DOGEUSDT'),default='BTCUSDT')
     ap.add_argument('--decision-timeframe',choices=('5m','1h','4h'),default='5m')
+    ap.add_argument('--extended-sl-grid',action='store_true',help='Include 4%% and 5%% SL grid points and lift ATR ceiling for this variant only')
     args=ap.parse_args()
     output=args.output.resolve()
     if not output.is_relative_to(Path('/home/ubuntu/webapp')) or not output.parent.is_dir():raise ValueError('Output parent must exist within workspace')
@@ -182,7 +183,7 @@ if __name__=='__main__':
     code_hashes={str(path):hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in code_paths}
     source_path=PARQUET if args.asset=='BTCUSDT' else f'data/processed/{args.asset}_binance/{args.asset}_5m_featured.parquet'
     raw=pd.read_parquet(source_path,columns=['open','high','low','close','volume'])
-    states,plans,metadata=build(raw,split=args.split,max_states=args.max_states,stride=args.stride,market=market,count_only=args.count_only,asset=args.asset,decision_timeframe=args.decision_timeframe)
+    states,plans,metadata=build(raw,split=args.split,max_states=args.max_states,stride=args.stride,market=market,count_only=args.count_only,asset=args.asset,decision_timeframe=args.decision_timeframe,extended_sl_grid=args.extended_sl_grid)
     metadata['preflight']={'pid':os.getpid(),'free_disk_bytes':free_disk,'memory_available_bytes':memory_available}
     metadata['git_dirty']=bool(subprocess.check_output(['git','diff','--name-only']).strip())
     metadata['git_commit']=generation_commit

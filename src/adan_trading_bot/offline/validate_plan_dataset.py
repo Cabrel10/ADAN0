@@ -140,11 +140,14 @@ def validate(max_states, stride, horizons=(48, 144, 288), mutate=False, split="t
         atr = atr_cache[hour]
         if not np.isclose(s['c1h.atr_1h'], atr, rtol=0, atol=1e-9): checks['state_atr_mismatch'] += 1
         if not np.isclose(s['c1h.atr_1h_pct'], atr / float(bar.close), rtol=0, atol=1e-12): checks['state_atr_mismatch'] += 1
+    extended_sl = bool(manifest.get('extended_sl_grid', False))
+    max_bound = 0.050 if extended_sl else 0.030
+    atr_max_mult = 12.0 if extended_sl else 2.5
     for _, r in plans.iterrows():
         if r.state_id not in state_index.index: checks['orphan_plan'] += 1; continue
         s = state_index.loc[r.state_id]; p = int(pos[s.decision_open_ts])
         fraction = atr_cache[s.decision_open_ts.floor('h')] / float(train.close.iloc[p])
-        sl_min, sl_max = max(0.012, fraction, cost_rt / 0.30), min(0.030, 2.5 * fraction)
+        sl_min, sl_max = max(0.012, fraction, cost_rt / 0.30), min(max_bound, atr_max_mult * fraction)
         if not (np.isclose(r.sl_min_bound, sl_min, atol=1e-12, rtol=0) and np.isclose(r.sl_max_bound, sl_max, atol=1e-12, rtol=0)):
             checks['bounds_mismatch'] += 1
         if not (sl_min - 1e-12 <= r.sl_pct <= sl_max + 1e-12): checks['plan_outside_bounds'] += 1
