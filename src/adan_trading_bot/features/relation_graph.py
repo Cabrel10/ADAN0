@@ -59,6 +59,26 @@ from adan_trading_bot.features.feature_registry import (
     get_feature_registry,
 )
 
+# Deterministic TRAIN-only qualification window. The previous 2017-08-18 slice
+# predates dense BTCUSDT candles: its six qualification snapshots now fail the
+# strict 12-shape Phase-R integrity rule, which silently made training impossible.
+# Snapshot and inference MUST use the same window (edge indices depend on it).
+GRAPH_WINDOW_START = '2018-01-01'
+GRAPH_WINDOW_BARS = 600
+
+
+def load_graph_window(parquet: str | None = None):
+    import pandas as pd
+    from adan_trading_bot.offline.labeler_mfe_mae import PARQUET
+    start = pd.Timestamp(GRAPH_WINDOW_START)
+    raw = pd.read_parquet(parquet or PARQUET, columns=['open', 'high', 'low', 'close', 'volume'],
+                          filters=[('timestamp', '>=', start),
+                                   ('timestamp', '<', start + pd.Timedelta(days=3))])
+    window = raw.iloc[:GRAPH_WINDOW_BARS]
+    if len(window) < GRAPH_WINDOW_BARS:
+        raise ValueError('Graph window incomplete')
+    return window
+
 
 class EdgeType(str, Enum):
     DERIVED_FROM = "derived_from"

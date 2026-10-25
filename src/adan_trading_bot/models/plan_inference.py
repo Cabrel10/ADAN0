@@ -36,10 +36,9 @@ class PlanModel:
         if config['registry_sha256']!=registry_hash:raise ValueError('Checkpoint registry hash mismatch')
         self.contract=FeatureAvailabilityContract(get_feature_registry())
         self.layout=build_layout(self.ck['layout_names'],self.contract)
-        # Exactly the TRAIN graph window used by the existing trainer. No VAL fit.
-        raw=pd.read_parquet(PARQUET,columns=['open','high','low','close','volume'],
-            filters=[('timestamp','>=',pd.Timestamp('2017-08-18')),('timestamp','<',pd.Timestamp('2017-08-21'))])
-        graph_window=raw.iloc[:600]
+        # Exactly the TRAIN graph window shared with the trainer. No VAL fit.
+        from adan_trading_bot.features.relation_graph import load_graph_window
+        graph_window=load_graph_window()
         graph=RelationGraph(get_feature_registry()).qualify_on_raw_train(graph_window,self.contract)
         self.perception=GroupedRelationalPerception(self.layout,graph,self.contract)
         self.core=PlanJudgmentCore()

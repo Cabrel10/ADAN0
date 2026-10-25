@@ -32,7 +32,7 @@ import torch.nn.functional as F
 
 from adan_trading_bot.features.feature_registry import get_feature_registry
 from adan_trading_bot.features.feature_availability_contract import FeatureAvailabilityContract
-from adan_trading_bot.features.relation_graph import RelationGraph
+from adan_trading_bot.features.relation_graph import RelationGraph, load_graph_window
 from adan_trading_bot.models.grouped_perception import build_layout, encode_state, GroupedRelationalPerception, SEQ_FIELDS
 from adan_trading_bot.models.plan_judgment_core import PlanJudgmentCore, plan_losses, OUTCOMES
 from adan_trading_bot.offline.labeler_mfe_mae import PARQUET
@@ -224,9 +224,7 @@ def main():
 
     registry = get_feature_registry(); contract = FeatureAvailabilityContract(registry)
     layout = build_layout(contract.eligible_names(), contract)
-    raw = pd.read_parquet(PARQUET, columns=['open', 'high', 'low', 'close', 'volume'],
-        filters=[('timestamp', '>=', pd.Timestamp('2017-08-18')), ('timestamp', '<', pd.Timestamp('2017-08-21'))])
-    graph_window = raw.iloc[:600]
+    graph_window = load_graph_window()
     graph = RelationGraph(registry).qualify_on_raw_train(graph_window, contract)
     tr_t, tr, tr_m = load_split(args.train, layout); va_t, va, va_m = load_split(args.val, layout)
     if tr_m['split'] != 'train' or va_m['split'] != 'val': raise ValueError('Split manifest mismatch')
