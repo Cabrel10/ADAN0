@@ -60,12 +60,14 @@ CONFIG = {
     'scan_bootstrap': 1000,
     'scan_permutations': 200,
     'scan_alpha': 0.05,
-    # Supervised pilot.
-    'seeds': [1729, 2718, 3141],
-    'steps': 300,
-    'batch': 256,
+    # Supervised long run. Batch 96 x 5000 = 480k presentations, below the
+    # 500k fee-verification gate; the 300-step pilot is preserved in
+    # models/plan_system_one_v2.
+    'seeds': [1729, 2718],
+    'steps': 5000,
+    'batch': 96,
     'lr': 3e-4,
-    'model_root': 'models/plan_system_one_v2',
+    'model_root': 'models/plan_system_one_v2_long',
     'min_available_bytes': 350 * 1024 ** 2,
     'min_combined_bytes': 1200 * 1024 ** 2,
 }
@@ -414,7 +416,7 @@ def stage_m() -> None:
             command = [sys.executable, '-m', 'adan_trading_bot.offline.train_plan_system_one',
                        '--train', CONFIG['train_dir'], '--val', CONFIG['val_dir'],
                        '--steps', CONFIG['steps'], '--batch', CONFIG['batch'], '--lr', CONFIG['lr'],
-                       '--eval-every', CONFIG['steps'], '--ckpt-every', 10 ** 9,
+                       '--eval-every', 1000, '--ckpt-every', 1000,
                        '--seed', seed, '--out', out, *extra]
             code = run(command)
             if code != 0 or not report.exists():

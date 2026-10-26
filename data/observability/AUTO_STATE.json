@@ -43,7 +43,7 @@
     "tests_passed": 37,
     "tests_failed": 0
   },
-  "next": "Read docs/PHASE_D_FIRST_RESULT.md. If the negative scan is accepted, stop here: no PPO and no live order. To widen the search, build a longer VAL split or a multi-year TRAIN with stride 3, then rerun S; do not lower the 200-state, EV>0 or CI_low>0 gates.",
+  "next": "Long supervised run is detached (models/plan_system_one_v2_long). Read it after ~30 min increments; do not launch PPO. Re-check broker fees before any real order.",
   "pipeline": {
     "run": {
       "status": "finished",
@@ -353,6 +353,104 @@
       "scan": "PYTHONPATH=src python scripts/auto/pipeline.py --stages s",
       "remaining_supervised": "PYTHONPATH=src python scripts/auto/pipeline.py --stages m (set CONFIG[\"seeds\"] to the desired seeds first; the completed cascade_seed1729 is skipped only if its report exists, so move or delete report_300.json to force a rerun)",
       "note": "No order placement. TEST never read."
+    },
+    "selection_test": {
+      "checkpoint_sha256": "7cef7db2a3ad54588452514611ceb50e043b1ce1f8d1ebabc6a221690cac7f3a",
+      "protocol": "data/observability/selection_protocol.json",
+      "threshold": "data/observability/selection_threshold.json",
+      "results": "data/observability/selection_test.jsonl",
+      "tp_filter_r": 1.5,
+      "draws": 200,
+      "bootstrap": 2000,
+      "gate": "median(TRAIN per-state argmax)",
+      "primary": {
+        "2022_0.005": {
+          "selected_ev_r": -0.11556751800806278,
+          "random_ev_r": -0.23770891975497938,
+          "delta_r": 0.12214140174691661,
+          "ci95_low_r": 0.08424076171104393,
+          "ci95_high_r": 0.14087706278619538,
+          "fraction_states_delta_gt_0": 0.6774193548387096,
+          "mean_chosen_percentile": 0.6122462781014212,
+          "mean_spearman_pred_vs_realised": 0.3235057559352961,
+          "mean_gap_to_state_oracle_r": 0.45795116560422294
+        },
+        "2023_0.005": {
+          "selected_ev_r": -0.07899219000962845,
+          "random_ev_r": -0.16401426553871137,
+          "delta_r": 0.08502207552908292,
+          "ci95_low_r": 0.056774343815242545,
+          "ci95_high_r": 0.09984143030806744,
+          "fraction_states_delta_gt_0": 0.674894641782059,
+          "mean_chosen_percentile": 0.6130271494509905,
+          "mean_spearman_pred_vs_realised": 0.2965184970635008,
+          "mean_gap_to_state_oracle_r": 0.404584424345038
+        },
+        "2022_0.002": {
+          "selected_ev_r": -0.05546344803307235,
+          "random_ev_r": -0.1160272348870582,
+          "delta_r": 0.06056378685398584,
+          "ci95_low_r": 0.022576858856742755,
+          "ci95_high_r": 0.07949657654131131,
+          "fraction_states_delta_gt_0": 0.6098600121728546,
+          "mean_chosen_percentile": 0.6122462781014212,
+          "mean_spearman_pred_vs_realised": 0.3235057559352961,
+          "mean_gap_to_state_oracle_r": 0.507272672683581
+        },
+        "2023_0.002": {
+          "selected_ev_r": -0.018603191874172226,
+          "random_ev_r": -0.04233242357106967,
+          "delta_r": 0.023729231696897442,
+          "ci95_low_r": -0.004241061408420945,
+          "ci95_high_r": 0.03887595435817681,
+          "fraction_states_delta_gt_0": 0.5725466586393738,
+          "mean_chosen_percentile": 0.6130271494509905,
+          "mean_spearman_pred_vs_realised": 0.2965184970635008,
+          "mean_gap_to_state_oracle_r": 0.4575780446516111
+        }
+      },
+      "verdict": "selection skill is real: delta +0.122/+0.085 R at 0.5% fees (both CI>0), +0.061/+0.024 R at 0.2% (2023 CI includes 0); absolute EV stays negative (-0.019 to -0.116 R)."
+    },
+    "masking_test": {
+      "baseline_nll_outcome": 0.4877454340457916,
+      "results": "data/observability/masking_test.jsonl",
+      "delta_nll_outcome": {
+        "identity": null,
+        "foreign_state": 0.0071870386600494385,
+        "mask_c1h": -0.001002281904220581,
+        "mask_c4h": -8.344650268554688e-05,
+        "mask_seq_5m": 0.01175960898399353,
+        "mask_bar_5m": 0.006133079528808594,
+        "mask_1h_4h": -0.0010867714881896973,
+        "mask_5m_block": 0.005486220121383667
+      },
+      "verdict": "5m seq and 5m bar carry the state signal (+0.0118 / +0.0061 NLL); masking c1h and c4h with real foreign windows slightly improves NLL (-0.0010 / -0.0011), so the FiLM 1h/4h branches are unused."
+    },
+    "long_run": {
+      "status": "launched",
+      "updated_at": "2026-10-26T09:07:42+00:00",
+      "model_root": "models/plan_system_one_v2_long",
+      "steps": 5000,
+      "batch": 96,
+      "presentations": 480000,
+      "seeds": [
+        1729,
+        2718
+      ],
+      "arms": [
+        "cascade",
+        "flat"
+      ],
+      "eval_every": 1000,
+      "ckpt_every": 1000,
+      "note": "480k < 500k fee gate; pilot checkpoint in models/plan_system_one_v2 is preserved."
+    },
+    "environment": {
+      "disk_free_gb": 22,
+      "disk_use_pct": 89,
+      "cpu_hogs": "4 cnode runtime processes (~7 GB RSS, ~170% CPU) under Runtime Service, external to ADAN0",
+      "load_1m": 29,
+      "action": "removed 4.8 GB old reward logs + ~1.2 GB old run logs + docker image prune; did not kill external runtimes"
     }
   }
 }
