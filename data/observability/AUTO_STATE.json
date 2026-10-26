@@ -1,7 +1,7 @@
 {
-  "phase": "R",
-  "iteration": 1,
-  "status": "PASS",
+  "phase": "D",
+  "iteration": 2,
+  "status": "PARTIAL",
   "result": {
     "git_commit_start": "6bee142",
     "snapshot_integrity_check": {
@@ -43,49 +43,13 @@
     "tests_passed": 37,
     "tests_failed": 0
   },
-  "next": "PHASE D \u2014 Build TRAIN and VAL datasets with stride 7, extended SL grid (4%, 5%), and verify manifests + scalar oracle + 12 hourly phases >= 5%",
+  "next": "Read docs/PHASE_D_FIRST_RESULT.md. If the negative scan is accepted, stop here: no PPO and no live order. To widen the search, build a longer VAL split or a multi-year TRAIN with stride 3, then rerun S; do not lower the 200-state, EV>0 or CI_low>0 gates.",
   "pipeline": {
     "run": {
-      "status": "started",
-      "updated_at": "2026-10-25T13:33:52+00:00",
-      "stages": "m",
-      "pid": 379554,
-      "mem_available": 842133504,
-      "config": {
-        "train_states": 8000,
-        "val_states": 6000,
-        "stride": 7,
-        "horizons": [
-          48,
-          144,
-          288
-        ],
-        "extended_sl_grid": true,
-        "tp_grid": [
-          1.5,
-          2.5,
-          3.5
-        ],
-        "train_dir": "data/plan_dataset/train_v2_stride7",
-        "val_dir": "data/plan_dataset/val_v2_stride7",
-        "oracle_states": 1000,
-        "scan_min_states": 200,
-        "scan_min_plans": 500,
-        "scan_bootstrap": 1000,
-        "scan_permutations": 200,
-        "scan_alpha": 0.05,
-        "seeds": [
-          1729,
-          2718,
-          3141
-        ],
-        "steps": 300,
-        "batch": 256,
-        "lr": 0.0003,
-        "model_root": "models/plan_system_one_v2",
-        "min_available_bytes": 367001600,
-        "min_combined_bytes": 1258291200
-      }
+      "status": "finished",
+      "updated_at": "2026-10-25T14:41:33+00:00",
+      "stages": "s",
+      "pid": 456956
     },
     "D": {
       "status": "done",
@@ -192,6 +156,203 @@
       "oracle_divergences": {},
       "oracle_contract_checks": {},
       "oracle_report": "data/plan_dataset/val_v2_stride7/oracle_report.json"
+    },
+    "S": {
+      "status": "done",
+      "updated_at": "2026-10-26T08:09:01+00:00",
+      "report": "data/observability/scan_v2.json",
+      "summary": {
+        "fee_0.005": {
+          "train_passing": 0,
+          "permutation_p_value": 1.0,
+          "val_2022_passing": 0,
+          "val_2023_passing": 0
+        },
+        "fee_0.002": {
+          "train_passing": 0,
+          "permutation_p_value": 1.0,
+          "val_2022_passing": 0,
+          "val_2023_passing": 0
+        }
+      },
+      "verdict": "no_phase_conditional_edge"
+    },
+    "M": {
+      "status": "partial",
+      "updated_at": "2026-10-26T08:09:01+00:00",
+      "completed_runs": [
+        "cascade_seed1729"
+      ],
+      "planned_runs": 6,
+      "report": "models/plan_system_one_v2/cascade_seed1729/report_300.json",
+      "checkpoint": "models/plan_system_one_v2/cascade_seed1729/best_calibrated.pt",
+      "val_calibrated": {
+        "nll_outcome": 0.4860515296459198,
+        "brier_outcome": 0.27455413341522217,
+        "nll_win": 0.5881274342536926,
+        "brier_win": 0.20001894235610962,
+        "ece_win": 0.00652870229780674,
+        "ece_tp_first": 0.0029628588691353796,
+        "mae_net_return": 0.48552170395851135,
+        "rows": 50000,
+        "logit_abs_max": 3.0224251747131348
+      },
+      "plan_only_baseline": {
+        "nll_outcome": 0.5495232362733451,
+        "auc_tp_first": 0.8275842683246915,
+        "auc_sl_first": 0.7406702122504196,
+        "train_rows": 462753,
+        "val_rows": 359622
+      },
+      "baseline_same_50k": {
+        "subset": "VAL evenly spaced 50k rows (torch.linspace), same as model evaluate()",
+        "rows": 50000,
+        "val_prior_subset": [
+          1937,
+          8094,
+          39969
+        ],
+        "train_prior": [
+          0.06152958489734264,
+          0.2341767638459394,
+          0.704293651256718
+        ],
+        "plan_only_nll_outcome_50k": 0.5469808466771644,
+        "train_prior_nll_outcome_50k": 0.623244678097859,
+        "plan_only_nll_outcome_full_val": 0.5495232362733451,
+        "model_nll_outcome_50k": 0.4860515296459198,
+        "beats_plan_only_same_rows": true,
+        "beats_train_prior_same_rows": true
+      },
+      "beats_prior_baseline": {
+        "nll_outcome": true,
+        "brier_outcome": true,
+        "nll_win": true,
+        "brier_win": true
+      },
+      "wall_s": 2364.1757864952087,
+      "note": "Driver stopped after the first run to free the host for the scan."
+    }
+  },
+  "phase_d": {
+    "updated_at": "2026-10-26T08:09:01+00:00",
+    "datasets": {
+      "train": {
+        "path": "data/plan_dataset/train_v2_stride7",
+        "states": 7772,
+        "plans": 462753,
+        "admission": 0.9715,
+        "phase_count": 12,
+        "phase_min_share": 0.0818,
+        "oracle_states": 1000,
+        "oracle_divergences": 0
+      },
+      "val": {
+        "path": "data/plan_dataset/val_v2_stride7",
+        "states": 5934,
+        "plans": 359622,
+        "admission": 0.989,
+        "phase_count": 12,
+        "phase_min_share": 0.0827,
+        "oracle_states": 1000,
+        "oracle_divergences": 0
+      },
+      "stride_bars": 7,
+      "extended_sl_grid": true,
+      "tp_grid": [
+        1.5,
+        2.5,
+        3.5
+      ],
+      "fees_rt_assumption": 0.005
+    },
+    "first_learning_proof": {
+      "status": "REAL_RUN_COMPLETED",
+      "run": "cascade_seed1729",
+      "report": "models/plan_system_one_v2/cascade_seed1729/report_300.json",
+      "checkpoint": "models/plan_system_one_v2/cascade_seed1729/best_calibrated.pt",
+      "steps": 300,
+      "params": 215397,
+      "wall_s": 2364.1757864952087,
+      "steps_per_s": 0.16,
+      "eval_rows": 50000,
+      "val_calibrated": {
+        "nll_outcome": 0.4860515296459198,
+        "brier_outcome": 0.27455413341522217,
+        "nll_win": 0.5881274342536926,
+        "brier_win": 0.20001894235610962,
+        "ece_win": 0.00652870229780674,
+        "ece_tp_first": 0.0029628588691353796,
+        "mae_net_return": 0.48552170395851135,
+        "rows": 50000,
+        "logit_abs_max": 3.0224251747131348
+      },
+      "val_uncalibrated_nll_outcome": 0.4877454340457916,
+      "temperatures": {
+        "outcome": 0.9175543785095215,
+        "win": 0.7618141174316406
+      },
+      "baseline_same_50k_rows": {
+        "plan_only_nll_outcome": 0.5469808466771644,
+        "train_prior_nll_outcome": 0.623244678097859,
+        "model_nll_outcome": 0.4860515296459198,
+        "beats_plan_only": true,
+        "beats_train_prior": true
+      },
+      "plan_only_full_val": {
+        "nll_outcome": 0.5495232362733451,
+        "auc_tp_first": 0.8275842683246915,
+        "auc_sl_first": 0.7406702122504196,
+        "train_rows": 462753,
+        "val_rows": 359622
+      },
+      "train_nll_outcome": 0.6048640608787537,
+      "note": "Single 300-step run, one seed, no checkpoint selection (only one eval). VAL used for temperature scaling only. TEST untouched. The trainer recorded HEAD 675e0d9; it actually ran with the graph-window patch that is now 8530c8c."
+    },
+    "scan": {
+      "status": "DONE_NO_EDGE",
+      "report": "data/observability/scan_v2.json",
+      "sensitivity_report": "data/observability/scan_v2_sensitivity.json",
+      "fee_0.005": {
+        "train_cells": 756,
+        "train_eligible_cells": 648,
+        "train_passing_cells": 0,
+        "permutation_p_value": 1.0,
+        "observed_max_excess_R": 0.06228890026692248,
+        "null_max_q95_R": 1.1044994228625482,
+        "selected_cells": 0,
+        "val_2022_eligible_cells": 0,
+        "val_2023_eligible_cells": 0,
+        "val_2022_passing_cells": 0,
+        "val_2023_passing_cells": 0
+      },
+      "fee_0.002": {
+        "train_cells": 756,
+        "train_eligible_cells": 648,
+        "train_passing_cells": 0,
+        "permutation_p_value": 1.0,
+        "observed_max_excess_R": 0.06229950551999212,
+        "null_max_q95_R": 1.1032578007731597,
+        "selected_cells": 0,
+        "val_2022_eligible_cells": 0,
+        "val_2023_eligible_cells": 0,
+        "val_2022_passing_cells": 0,
+        "val_2023_passing_cells": 0
+      },
+      "verdict": "0/648 eligible TRAIN cells pass (excess>0 and block-bootstrap CI_low>0) at both fee assumptions. VAL 2022/2023 also 0 passing cells once the redundant 500-plan guard is removed (648/558 eligible, >=200 distinct states). No phase-conditional edge; no policy launch.",
+      "power_note": "Pre-registered scan_v2.json keeps scan_min_plans=500; VAL max plans/cell is 487 (2022) and 495 (2023), so 0 VAL cells are eligible there. The sensitivity run drops only that redundant floor; the >=200 states, EV>0 and CI_low>0 gates are unchanged and still yield 0 passing cells.",
+      "permutation_note": "p=1.0 for both fees. The null max is heavy-tailed (q95~1.10 R vs observed 0.062 R) because NET_R is normalised by tiny SL distances; the primary CI gate, not the permutation p-value, drives the verdict."
+    },
+    "blockers": [
+      "Host at load 30-38 on 6 cores; one 300-step run took 39 min (0.16 step/s).",
+      "5 of the 6 planned M runs were not launched (cascade seeds 2718/3141, flat x3).",
+      "PPO stage P not launched: no scan cell survived, so there is nothing to train on.",
+      "TEST remains sealed; fee assumption 0.5% RT is unverified against the broker."
+    ],
+    "resume": {
+      "scan": "PYTHONPATH=src python scripts/auto/pipeline.py --stages s",
+      "remaining_supervised": "PYTHONPATH=src python scripts/auto/pipeline.py --stages m (set CONFIG[\"seeds\"] to the desired seeds first; the completed cascade_seed1729 is skipped only if its report exists, so move or delete report_300.json to force a rerun)",
+      "note": "No order placement. TEST never read."
     }
   }
 }

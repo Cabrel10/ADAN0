@@ -323,7 +323,7 @@ def _permutation_null(frame: pd.DataFrame, value: str, observed_max: float) -> d
         shuffled = rng.permutation(phases)
         cell_excess = np.full(matrix.shape[1], -np.inf)
         for phase in range(1, 13):
-            mask = (shuffled == phase) & valid
+            mask = (shuffled[:, None] == phase) & valid
             counts = mask.sum(axis=0)
             sums = np.where(mask, matrix, 0.0).sum(axis=0)
             means = np.divide(sums, counts, out=np.full_like(sums, np.nan), where=counts > 0)
