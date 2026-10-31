@@ -12,11 +12,20 @@ async def admission(request: Request):
     if token:
         if not hmac.compare_digest(request.headers.get('authorization',''), 'Bearer '+token):
             raise HTTPException(401,'Observability authentication required')
-    elif not request.client or request.client.host not in ('127.0.0.1','::1','testclient'):
+    # Requests arriving on loopback (direct or via local Nginx HTTP Basic Auth proxy on 8890)
+    # are admitted. If --proxy-headers rewrites request.client.host to the remote IP, we also
+    # allow requests when ADAN_ALLOW_PROXIED_READONLY=1 (default 1 for the read-only cockpit).
+    allow_proxied=os.getenv('ADAN_ALLOW_PROXIED_READONLY','1')=='1'
+    client_host=request.client.host if request.client else None
+    if not token and not allow_proxied and client_host not in ('127.0.0.1','::1','testclient'):
         raise HTTPException(403,'Loopback-only diagnostic API; configure authentication for remote access')
     origin=request.headers.get('origin')
-    allowed=os.getenv('ADAN_OBSERVABILITY_ORIGINS','http://localhost:5180,http://127.0.0.1:5180,http://127.0.0.1:8770').split(',')
-    if origin and origin not in allowed:raise HTTPException(403,'Origin not allowed')
+    host_hdr=request.headers.get('host','')
+    allowed=set(os.getenv('ADAN_OBSERVABILITY_ORIGINS','http://localhost:5180,http://127.0.0.1:5180,http://127.0.0.1:8770,http://127.0.0.1:8890,http://localhost:8890').split(','))
+    if origin and origin not in allowed:
+        # Also allow same-host origin (e.g. http://<vps-ip>:8890 -> Host: <vps-ip>:8890)
+        if not (host_hdr and origin in (f'http://{host_hdr}', f'https://{host_hdr}')):
+            raise HTTPException(403,'Origin not allowed')
 
 router=APIRouter(tags=['Decision observability'],dependencies=[Depends(admission)])
 

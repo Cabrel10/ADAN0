@@ -1,0 +1,167 @@
+{
+  "generated_at": "2026-10-28T10:24:35+00:00",
+  "question": "Among resolved plans, does 1h/4h context improve TP-before-SL ranking?",
+  "design": {
+    "target": "Y_TP_FIRST on plans with Y_TP_FIRST + Y_SL_FIRST == 1",
+    "fit": "TRAIN < 2021-03-01, resolved plans only",
+    "early_stop": "TRAIN >= 2021-03-01, resolved plans only",
+    "eval": "VAL resolved plans, 2022 and 2023 separated",
+    "seed": 1729,
+    "test_split_touched": false
+  },
+  "variants": {
+    "5m_only": {
+      "n_state_cols": 117,
+      "n_resolved_val": 72809,
+      "best_iteration": 69,
+      "auc": {
+        "2022": 0.7256280902756764,
+        "2023": 0.7123875915715602,
+        "ALL_VAL": 0.7225811196407765
+      },
+      "nll": 0.44692725166788444,
+      "brier": 0.14308494056377258,
+      "wall_s": 24.03
+    },
+    "5m_plus_1h": {
+      "n_state_cols": 144,
+      "n_resolved_val": 72809,
+      "best_iteration": 72,
+      "auc": {
+        "2022": 0.7232585446806902,
+        "2023": 0.7174411463380745,
+        "ALL_VAL": 0.7237605752225371
+      },
+      "nll": 0.4464451555906579,
+      "brier": 0.1428630759064933,
+      "wall_s": 45.81
+    },
+    "5m_plus_4h": {
+      "n_state_cols": 146,
+      "n_resolved_val": 72809,
+      "best_iteration": 78,
+      "auc": {
+        "2022": 0.7164345386661182,
+        "2023": 0.7235812620838522,
+        "ALL_VAL": 0.7232205937414627
+      },
+      "nll": 0.44656441132056623,
+      "brier": 0.14325915379093976,
+      "wall_s": 27.1
+    },
+    "full_free": {
+      "n_state_cols": 173,
+      "n_resolved_val": 72809,
+      "best_iteration": 48,
+      "auc": {
+        "2022": 0.7229689030703832,
+        "2023": 0.7236336015862336,
+        "ALL_VAL": 0.7270158076026971
+      },
+      "nll": 0.4461629478652432,
+      "brier": 0.1424940958815158,
+      "wall_s": 30.33
+    },
+    "full_constrained": {
+      "n_state_cols": 173,
+      "n_resolved_val": 72809,
+      "best_iteration": 50,
+      "auc": {
+        "2022": 0.7209308500950335,
+        "2023": 0.7239491061017307,
+        "ALL_VAL": 0.7257349945757795
+      },
+      "nll": 0.44673406453378617,
+      "brier": 0.14289038684525812,
+      "wall_s": 21.35
+    }
+  },
+  "comparisons_vs_5m_only": {
+    "5m_plus_1h": {
+      "subtraction_convention": "variant_minus_5m_only (negative delta_nll = improvement over 5m_only)",
+      "delta_nll_vs_5m_only": -0.00048209607722655507,
+      "delta_nll_boot_mean": -0.0005456635256085108,
+      "delta_nll_ci95": [
+        -0.004025699554992003,
+        0.0026376175108387507
+      ],
+      "delta_nll_day_equal_point": 0.0019442667839198971,
+      "delta_nll_day_equal_ci95": [
+        -0.002937111577253225,
+        0.006606934261911026
+      ],
+      "delta_auc_vs_5m_only": 0.00117945558176058,
+      "delta_auc_ci95": [
+        -0.006482609258147431,
+        0.007949364611047526
+      ],
+      "days": 619,
+      "fraction_rows_better_nll": 0.5153346426952712
+    },
+    "5m_plus_4h": {
+      "subtraction_convention": "variant_minus_5m_only (negative delta_nll = improvement over 5m_only)",
+      "delta_nll_vs_5m_only": -0.0003628403473182759,
+      "delta_nll_boot_mean": -0.00045562015804172056,
+      "delta_nll_ci95": [
+        -0.006753322804149636,
+        0.005561455774332436
+      ],
+      "delta_nll_day_equal_point": 0.005064507789289955,
+      "delta_nll_day_equal_ci95": [
+        -0.0019565245364108843,
+        0.011659977145986662
+      ],
+      "delta_auc_vs_5m_only": 0.0006394741006862104,
+      "delta_auc_ci95": [
+        -0.01236656520318514,
+        0.014516233892929439
+      ],
+      "days": 619,
+      "fraction_rows_better_nll": 0.5531321677265173
+    },
+    "full_free": {
+      "subtraction_convention": "variant_minus_5m_only (negative delta_nll = improvement over 5m_only)",
+      "delta_nll_vs_5m_only": -0.0007643038026413094,
+      "delta_nll_boot_mean": -0.0008265064083908487,
+      "delta_nll_ci95": [
+        -0.006165686635708686,
+        0.003782502581475396
+      ],
+      "delta_nll_day_equal_point": 0.004283297879607577,
+      "delta_nll_day_equal_ci95": [
+        -0.0016150904782386716,
+        0.009991824240031824
+      ],
+      "delta_auc_vs_5m_only": 0.0044346879619205914,
+      "delta_auc_ci95": [
+        -0.0065554093328164765,
+        0.017640504624441666
+      ],
+      "days": 619,
+      "fraction_rows_better_nll": 0.4757928278097488
+    },
+    "full_constrained": {
+      "subtraction_convention": "variant_minus_5m_only (negative delta_nll = improvement over 5m_only)",
+      "delta_nll_vs_5m_only": -0.0001931871340982789,
+      "delta_nll_boot_mean": -0.00028082521555315314,
+      "delta_nll_ci95": [
+        -0.0054903716329550495,
+        0.004676016418041734
+      ],
+      "delta_nll_day_equal_point": 0.0062046606806122565,
+      "delta_nll_day_equal_ci95": [
+        0.00018639785478886717,
+        0.012180635366927617
+      ],
+      "delta_auc_vs_5m_only": 0.003153874935002965,
+      "delta_auc_ci95": [
+        -0.010483760281039839,
+        0.014723299798819313
+      ],
+      "days": 619,
+      "fraction_rows_better_nll": 0.48303094397670615
+    }
+  },
+  "wall_s": 368.77,
+  "fee_note": "Directional metric is pre-fee; economic consequences are reported by the selection test."
+}

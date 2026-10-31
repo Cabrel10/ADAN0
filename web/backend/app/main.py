@@ -30,6 +30,7 @@ from .services import (
     control_service,
     log_service,
     metrics_engine,
+    quant_research_service,
     system_service,
     telemetry_service,
 )
@@ -317,6 +318,65 @@ def analytics_metrics(limit: int = 5000) -> dict:
          summary="Bougies OHLCV par timeframe (5m/1h/4h) pour TradingView")
 def analytics_candles(timeframe: str = "5m", limit: int = 500) -> dict:
     return analytics_service.candles(timeframe=timeframe, limit=limit)
+
+
+# ----------------------------- Quant Research (A-E) ----------------------- #
+@app.get("/api/quant/overview", tags=["QuantResearch"],
+         summary="Section A & B : État des expériences, qualité d'entraînement, ablations MTF et challengers")
+def quant_overview() -> dict:
+    return metrics_engine.cached("quant_overview", 4.0, quant_research_service.get_experiments_overview)
+
+
+@app.get("/api/quant/selection", tags=["QuantResearch"],
+         summary="Section C : Qualité de sélection des trades, espérance en R, IC95 par blocs, scan et frais")
+def quant_selection() -> dict:
+    return metrics_engine.cached("quant_selection", 5.0, quant_research_service.get_selection_and_scan)
+
+
+@app.get("/api/quant/data-audit", tags=["QuantResearch"],
+         summary="Section E : Audit des données, manifests, oracle indépendant et non-fuite TRAIN/VAL/TEST")
+def quant_data_audit() -> dict:
+    return metrics_engine.cached("quant_data_audit", 10.0, quant_research_service.get_data_audit)
+
+
+@app.get("/api/quant/mtf-state", tags=["QuantResearch"],
+         summary="Section D : Diagnostic temporel et multi-timeframe 5m/1h/4h + plans candidats d'un état")
+def quant_mtf_state(split: str = "val", state_index: int = 0) -> dict:
+    return quant_research_service.inspect_mtf_state(split=split, state_index=state_index)
+
+
+@app.get("/api/quant/trade-index", tags=["QuantResearch"],
+         summary="Section D : index des états par issue réalisée (TP/SL/TIMEOUT) pour naviguer")
+def quant_trade_index(split: str = "val") -> dict:
+    return metrics_engine.cached("quant_trade_index_" + split, 30.0,
+                                 lambda: quant_research_service.get_trade_index(split=split))
+
+
+@app.get("/api/quant/plan-window", tags=["QuantResearch"],
+         summary="Section D : bougies 5m réelles + marqueurs entrée/sortie/SL/TP/MFE/MAE d'un plan")
+def quant_plan_window(split: str = "val", state_index: int = 0, plan_id: str | None = None) -> dict:
+    return quant_research_service.get_plan_window(split=split, state_index=state_index, plan_id=plan_id)
+
+
+@app.get("/api/quant/model-inspect", tags=["QuantResearch"],
+         summary="Phase 6 : forward réel du checkpoint (logits, probabilités, FiLM, top features par gradient)")
+def quant_model_inspect(split: str = "val", state_index: int = 250, plan_id: str | None = None,
+                        checkpoint: str = "models/plan_system_one_v2_long/cascade_seed1729/best_calibrated.pt") -> dict:
+    return quant_research_service.inspect_model_decision(
+        split=split, state_index=state_index, plan_id=plan_id, checkpoint=checkpoint)
+
+
+@app.get("/api/quant/trades-journal", tags=["QuantResearch"],
+         summary="Phase 4 : journal des plans retenus TP=1.5R (entry/exit/SL/TP/MFE/MAE, R net aux 2 scénarios de frais)")
+def quant_trades_journal(split: str = "val", limit: int = 100, year: int | None = None,
+                         outcome_filter: str | None = None) -> dict:
+    return quant_research_service.get_selected_trades_journal(split=split, limit=limit, year=year, outcome_filter=outcome_filter)
+
+
+@app.get("/api/quant/validate", tags=["QuantResearch"],
+         summary="Validateur indépendant : valeurs affichées vs valeurs recalculées depuis les artefacts bruts")
+def quant_validate() -> dict:
+    return metrics_engine.cached("quant_validate", 60.0, quant_research_service.validate_quant_artifacts)
 
 
 # ----------------------------- Metrics Engine ----------------------------- #

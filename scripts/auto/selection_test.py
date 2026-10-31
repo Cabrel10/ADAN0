@@ -194,6 +194,16 @@ def evaluate(model, tensors, data, states_meta, threshold, threshold_top, draws)
                 kept_states = [s for s in np.flatnonzero(keep) if len(groups[int(s)]) >= 2]
                 days = states_meta.loc[kept_states, 'day'].to_numpy()
                 low, high, mean_boot, n_days = bootstrap_days(days, np.array(deltas))
+                # Descriptive economics of the *realised* selected trades, in R.
+                # Selection rule is untouched: these are post-hoc aggregates only.
+                cv = np.array(chosen_vals, dtype=float)
+                wins = cv[cv > 0]
+                losses = cv[cv < 0]
+                cum = np.cumsum(cv)
+                peak = np.maximum.accumulate(cum) if len(cum) else np.array([0.0])
+                max_dd = float(np.max(peak - cum)) if len(cum) else float('nan')
+                gross_win = float(wins.sum()) if len(wins) else 0.0
+                gross_loss = float(-losses.sum()) if len(losses) else 0.0
                 out.append({
                     'year': year, 'fee_rt': fee, 'gate': gate_name,
                     'n_states': int(len(deltas)), 'n_days': n_days,
@@ -206,6 +216,12 @@ def evaluate(model, tensors, data, states_meta, threshold, threshold_top, draws)
                     'mean_chosen_percentile': float(np.nanmean(pcts)),
                     'mean_spearman_pred_vs_realised': float(np.nanmean(spears)),
                     'mean_gap_to_state_oracle_r': float(np.nanmean(gaps)),
+                    'win_rate': float((cv > 0).mean()) if len(cv) else float('nan'),
+                    'avg_win_r': float(wins.mean()) if len(wins) else float('nan'),
+                    'avg_loss_r': float(losses.mean()) if len(losses) else float('nan'),
+                    'profit_factor': float(gross_win / gross_loss) if gross_loss > 0 else float('nan'),
+                    'max_drawdown_r': max_dd,
+                    'expectancy_r': float(cv.mean()) if len(cv) else float('nan'),
                     'checkpoint_sha256': model.checkpoint_sha256,
                     'test_split_read': False,
                 })

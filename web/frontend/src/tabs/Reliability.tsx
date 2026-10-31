@@ -46,12 +46,18 @@ export default function Reliability() {
         title="Metrics Validator — Dashboard vs Recompute indépendant"
         right={
           val ? (
-            <Badge tone={val.all_match ? "ok" : "crit"}>
-              {val.all_match ? "✓ ALL MATCH" : "✗ MISMATCH"}
+            <Badge tone={val.status === "mismatch" ? "crit" : val.status === "valid" ? "ok" : "warn"}>
+              {val.status === "mismatch" ? "✗ MISMATCH" : val.status === "valid" ? "✓ VALIDÉ" : "◌ INDISPONIBLE"}
             </Badge>
           ) : null
         }
       >
+        {val?.unavailable_reason && (
+          <div className="mb-2 text-xs text-amber-300">
+            {val.unavailable_reason} Les trades candidats du modèle (plans TP/SL/TIMEOUT) sont examinés dans
+            l'onglet <b>Trades</b> — ce validateur ne porte que sur les exécutions réelles/paper.
+          </div>
+        )}
         <table className="w-full text-xs">
           <thead className="text-muted text-left">
             <tr>
@@ -67,15 +73,19 @@ export default function Reliability() {
                 <tr key={k} className="border-t border-edge/40">
                   <td className="py-1.5 pr-4 text-muted">{k}</td>
                   <td className="py-1.5 pr-4 text-right text-zinc-100">
-                    {c.dashboard ?? "—"}
+                    {c.dashboard == null ? "N/A" : String(c.dashboard)}
                   </td>
                   <td className="py-1.5 pr-4 text-right text-zinc-100">
-                    {c.recomputed ?? "—"}
+                    {c.recomputed == null ? "N/A" : String(c.recomputed)}
                   </td>
                   <td className="py-1.5 pr-4">
-                    <span className={c.match ? "text-up" : "text-down"}>
-                      {c.match ? "✅" : "❌ Mismatch"}
-                    </span>
+                    {c.dashboard == null && c.recomputed == null ? (
+                      <span className="text-muted">◌ N/A</span>
+                    ) : c.match ? (
+                      <span className="text-up">✅</span>
+                    ) : (
+                      <span className="text-down">❌ Mismatch</span>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -93,9 +103,13 @@ export default function Reliability() {
           title="Validation des marqueurs de trade"
           right={
             mk ? (
-              <Badge tone={mk.invalid === 0 ? "ok" : "warn"}>
-                {mk.valid}/{mk.checked} valides
-              </Badge>
+              mk.checked === 0 ? (
+                <Badge tone="default">◌ aucun marqueur exécuté</Badge>
+              ) : (
+                <Badge tone={mk.invalid === 0 ? "ok" : "warn"}>
+                  {mk.valid}/{mk.checked} valides
+                </Badge>
+              )
             ) : null
           }
         >
@@ -107,14 +121,21 @@ export default function Reliability() {
                   ${mk.market_range?.low} – ${mk.market_range?.high}
                 </span>
               </div>
-              <div>
-                Chaque prix de trade est vérifié dans la plage réelle des bougies.
-                {mk.invalid === 0 ? (
-                  <span className="text-up"> Aucun marqueur corrompu.</span>
-                ) : (
-                  <span className="text-down"> {mk.invalid} hors plage.</span>
-                )}
-              </div>
+              {mk.checked === 0 ? (
+                <div className="text-muted">
+                  Aucun trade exécuté à valider : en mode recherche, les plans candidats sont inspectés dans
+                  l'onglet <b>Trades</b>.
+                </div>
+              ) : (
+                <div>
+                  Chaque prix de trade est vérifié dans la plage réelle des bougies.
+                  {mk.invalid === 0 ? (
+                    <span className="text-up"> Aucun marqueur corrompu.</span>
+                  ) : (
+                    <span className="text-down"> {mk.invalid} hors plage.</span>
+                  )}
+                </div>
+              )}
               <div className="max-h-40 overflow-auto mt-2 font-mono text-[10px]">
                 {mk.markers.slice(0, 30).map((m) => (
                   <div key={m.idx} className="flex justify-between border-b border-edge/30 py-0.5">

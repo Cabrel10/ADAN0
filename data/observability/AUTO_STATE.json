@@ -46,10 +46,45 @@
   "next": "Long supervised run is detached (models/plan_system_one_v2_long). Read it after ~30 min increments; do not launch PPO. Re-check broker fees before any real order.",
   "pipeline": {
     "run": {
-      "status": "finished",
-      "updated_at": "2026-10-25T14:41:33+00:00",
-      "stages": "s",
-      "pid": 456956
+      "status": "started",
+      "updated_at": "2026-10-26T09:08:25+00:00",
+      "stages": "m",
+      "pid": 1790004,
+      "mem_available": 1289560064,
+      "config": {
+        "train_states": 8000,
+        "val_states": 6000,
+        "stride": 7,
+        "horizons": [
+          48,
+          144,
+          288
+        ],
+        "extended_sl_grid": true,
+        "tp_grid": [
+          1.5,
+          2.5,
+          3.5
+        ],
+        "train_dir": "data/plan_dataset/train_v2_stride7",
+        "val_dir": "data/plan_dataset/val_v2_stride7",
+        "oracle_states": 1000,
+        "scan_min_states": 200,
+        "scan_min_plans": 500,
+        "scan_bootstrap": 1000,
+        "scan_permutations": 200,
+        "scan_alpha": 0.05,
+        "seeds": [
+          1729,
+          2718
+        ],
+        "steps": 5000,
+        "batch": 96,
+        "lr": 0.0003,
+        "model_root": "models/plan_system_one_v2_long",
+        "min_available_bytes": 367001600,
+        "min_combined_bytes": 1258291200
+      }
     },
     "D": {
       "status": "done",

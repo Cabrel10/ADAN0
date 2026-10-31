@@ -1,0 +1,10 @@
+{
+  "locked_at": "2026-10-27T00:16:01+00:00",
+  "checkpoint_sha256": "b2d648714b36122c85a13095fcb1f939b9a3829c9bdcdc78569182f1fa09f220",
+  "train_manifest": "83625fd4f98ac3676c4ee364bf6a583194abf0799b71c4c04e62b3ebcf263205",
+  "n_train_states": 7772,
+  "train_argmax_median_r": -0.06219850108027458,
+  "train_argmax_q90_r": -0.035077255591750116,
+  "rule": "score >= median(TRAIN per-state argmax score)",
+  "val_read_after_lock": true
+}

@@ -1,0 +1,21 @@
+{
+  "protocol_version": 1,
+  "tp_filter_r": 1.5,
+  "score": "expected_net_return_r (Huber head, 0.5% RT training target)",
+  "choice": "argmax score within each state",
+  "primary_gate": "score >= median(TRAIN per-state argmax score)",
+  "random_control": "200 draws with replacement from the same state 1.5R plans",
+  "statistic": "paired delta chosen_net - mean(random_net), per state",
+  "ci": "block bootstrap over decision days, 2000 draws, 95%",
+  "fees_rt": [
+    0.005,
+    0.002
+  ],
+  "selection_fee": 0.005,
+  "years": [
+    2022,
+    2023
+  ],
+  "test_split_read": false,
+  "orders_placed": 0
+}
