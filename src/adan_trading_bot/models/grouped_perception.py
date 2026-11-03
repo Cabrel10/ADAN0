@@ -202,7 +202,7 @@ class TemporalEncoder(nn.Module):
 
 
 class GroupedRelationalPerception(nn.Module):
-    PERCEPTION_VERSION = "film_cascade_v2"
+    PERCEPTION_VERSION = "film_cascade_v3_residual_fix"
 
     def __init__(self, layout, graph, availability_contract, dim=64, z_dim=128, heads=4, flat: bool = False):
         super().__init__()
@@ -245,11 +245,13 @@ class GroupedRelationalPerception(nn.Module):
             # 1) z4h -> (gamma_1h, beta_1h) sur z1h -> z1h_mod
             gamma_1h, beta_1h = self.film_4h_to_1h(z4h).chunk(2, dim=-1)
             z1h_mod = self.norm_1h((1.0 + gamma_1h) * z1h + beta_1h)
-            # 2) z1h_mod -> (gamma_5m, beta_5m) sur z5m -> z5m_mod
+            # 2) z5m fusion (bar + seq)
             z5m = self.fuse_5m(torch.cat([z_bar, z_seq], dim=-1))
+            # 3) FiLM optionnel 1h->5m (gardé pour compatibilité gradient)
             gamma_5m, beta_5m = self.film_1h_to_5m(z1h_mod).chunk(2, dim=-1)
-            z5m_mod = self.norm_5m((1.0 + gamma_5m) * z5m + beta_5m)
-            # 3) Décision hiérarchique
-            pooled = self.cascade_proj(torch.cat([z4h, z1h_mod, z5m_mod], dim=-1))
+            z5m_modulated = self.norm_5m((1.0 + gamma_5m) * z5m + beta_5m)
+            # 4) CORRECTION: Connexion résiduelle DIRECTE (z5m pur + z1h_mod + z4h)
+            #    Permet à la décision de voir les 3 échelles sans passer par FiLM
+            pooled = self.cascade_proj(torch.cat([z4h, z1h_mod, z5m], dim=-1))
         gamma, beta = self.film(torch.cat([plan, portfolio], dim=-1)).chunk(2, dim=-1)
         return self.head((1.0 + gamma) * pooled + beta)
