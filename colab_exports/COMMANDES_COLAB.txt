@@ -1,0 +1,137 @@
+═══════════════════════════════════════════════════════════════════
+GUIDE RAPIDE: TRAINING ADAN0 V3 SUR COLAB GPU
+═══════════════════════════════════════════════════════════════════
+
+## PRÉREQUIS
+1. Compte Colab (gratuit ou Pro)
+2. Google Drive avec ~200 MB libre
+3. Les 3 fichiers zip uploadés dans MyDrive/adan0/:
+   - train_v2_stride7_20261103_0127.zip (33 MB)
+   - val_v2_stride7_20261103_0127.zip (25 MB)
+   - BTCUSDT_5m_featured_20261103_0127.zip (129 MB) [optionnel]
+
+═══════════════════════════════════════════════════════════════════
+ÉTAPE 1: OUVRIR COLAB ET CONFIGURER GPU
+═══════════════════════════════════════════════════════════════════
+
+1. Aller sur: https://colab.research.google.com/
+2. Menu: Runtime → Change runtime type → GPU (T4 ou A100)
+3. Créer un nouveau notebook ou ouvrir colab_training_v3.md
+
+═══════════════════════════════════════════════════════════════════
+ÉTAPE 2: SETUP (Copier-coller dans une cellule)
+═══════════════════════════════════════════════════════════════════
+
+from google.colab import drive
+drive.mount('/content/drive')
+
+!git clone https://github.com/YOUR_REPO/ADAN0.git
+%cd ADAN0
+!git checkout genspark_ai_developer
+!git pull
+
+!pip install -q -r requirements.txt torch --index-url https://download.pytorch.org/whl/cu118
+
+!mkdir -p data/plan_dataset
+!unzip -q /content/drive/MyDrive/adan0/train_v2*.zip -d data/plan_dataset/
+!unzip -q /content/drive/MyDrive/adan0/val_v2*.zip -d data/plan_dataset/
+
+import torch
+print(f"✅ GPU: {torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'}")
+
+═══════════════════════════════════════════════════════════════════
+ÉTAPE 3: LANCER TRAINING 50K (Nouvelle cellule)
+═══════════════════════════════════════════════════════════════════
+
+%%bash
+export PYTHONPATH=/content/ADAN0/src
+
+python src/adan_trading_bot/offline/train_plan_system_one.py \
+  --train data/plan_dataset/train_v2_stride7 \
+  --val data/plan_dataset/val_v2_stride7 \
+  --steps 50000 \
+  --batch 128 \
+  --lr 3e-4 \
+  --eval-every 2500 \
+  --ckpt-every 10000 \
+  --seed 1729 \
+  --out models/plan_v3_residual_fix/cascade_seed1729 \
+  2>&1 | tee training.log
+
+═══════════════════════════════════════════════════════════════════
+MONITORING (Pendant training, nouvelle cellule)
+═══════════════════════════════════════════════════════════════════
+
+!tail -50 training.log
+
+# OU monitoring auto toutes les 60s:
+import time
+for i in range(200):
+    !clear
+    print(f"Monitoring {i+1}/200")
+    !tail -40 training.log
+    time.sleep(60)
+
+═══════════════════════════════════════════════════════════════════
+APRÈS TRAINING: SAUVEGARDER SUR DRIVE
+═══════════════════════════════════════════════════════════════════
+
+import shutil
+from pathlib import Path
+
+drive_out = Path('/content/drive/MyDrive/adan0/checkpoints_v3')
+drive_out.mkdir(parents=True, exist_ok=True)
+
+for ckpt in Path('models/plan_v3_residual_fix/cascade_seed1729').glob('*.pt'):
+    shutil.copy(ckpt, drive_out / ckpt.name)
+    print(f"✅ {ckpt.name}")
+
+shutil.copy('training.log', drive_out / 'training.log')
+print(f"\n✅ Checkpoints dans: {drive_out}")
+
+═══════════════════════════════════════════════════════════════════
+RÉCUPÉRER LES CHECKPOINTS SUR SERVEUR LOCAL
+═══════════════════════════════════════════════════════════════════
+
+# Sur votre machine locale (pas dans Colab):
+cd /home/ubuntu/webapp/MORNINGSTAR/ADAN0
+
+# Option 1: Télécharger depuis Drive puis scp
+scp -r ./checkpoints_v3/* ubuntu@169.58.67.16:~/webapp/MORNINGSTAR/ADAN0/models/plan_v3_residual_fix/cascade_seed1729/
+
+# Option 2: Drive mounted en local (avec rclone ou drive CLI)
+
+═══════════════════════════════════════════════════════════════════
+VALIDATION FINALE (Sur serveur local)
+═══════════════════════════════════════════════════════════════════
+
+cd /home/ubuntu/webapp/MORNINGSTAR/ADAN0
+
+# Test de masquage (critère principal)
+PYTHONPATH=src python scripts/auto/masking_test.py \
+  --split val \
+  --checkpoint models/plan_v3_residual_fix/cascade_seed1729/best_calibrated.pt
+
+# Attendu: ΔN > +0.02 quand c1h/c4h masqués (preuve que 1h/4h utilisés)
+
+# Test EV
+PYTHONPATH=src python scripts/auto/selection_test.py \
+  --split val \
+  --checkpoint models/plan_v3_residual_fix/cascade_seed1729/best_calibrated.pt
+
+# Attendu: EV > baseline 5m seul, IC95 significatif
+
+═══════════════════════════════════════════════════════════════════
+DURÉES ESTIMÉES
+═══════════════════════════════════════════════════════════════════
+
+T4 (gratuit):  50K steps = ~6-8 heures
+A100 (Pro):    50K steps = ~2-3 heures
+CPU (local):   10K steps = ~8-10 heures (limité à 10K)
+
+CRITÈRES DE SUCCÈS:
+  ✅ NLL VAL < 0.45 (vs 0.487 du v2)
+  ✅ Test masquage: ΔNL > +0.02
+  ✅ EV VAL amélioration significative
+
+═══════════════════════════════════════════════════════════════════
