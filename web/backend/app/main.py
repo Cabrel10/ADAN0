@@ -353,9 +353,22 @@ def quant_trade_index(split: str = "val") -> dict:
 
 
 @app.get("/api/quant/plan-window", tags=["QuantResearch"],
-         summary="Section D : bougies 5m réelles + marqueurs entrée/sortie/SL/TP/MFE/MAE d'un plan")
+         summary="Section D : bougies 5m réelles + marqueurs entrée/sortie/SL/TP/MFE/MAE d'un plan, et fenêtres 1h/4h réelles")
 def quant_plan_window(split: str = "val", state_index: int = 0, plan_id: str | None = None) -> dict:
     return quant_research_service.get_plan_window(split=split, state_index=state_index, plan_id=plan_id)
+
+
+@app.get("/api/quant/cell-states", tags=["QuantResearch"],
+         summary="Section D : états d'une cellule de scan (tp × horizon × bucket SL) — pont scan → fenêtre visuelle")
+def quant_cell_states(split: str = "val_tppct", tp_pct: float | None = None, tp_r: float | None = None,
+                      horizon: int = 144, sl_lo: float | None = None, sl_hi: float | None = None,
+                      outcome: str | None = None, limit: int = 12, offset: int = 0) -> dict:
+    ckey = "quant_cell_states|%s|%s|%s|%s|%s|%s|%s|%s|%s" % (
+        split, tp_pct, tp_r, horizon, sl_lo, sl_hi, outcome, limit, offset)
+    return metrics_engine.cached(ckey, 300.0,
+        lambda: quant_research_service.get_cell_states(split=split, tp_pct=tp_pct, tp_r=tp_r,
+                                                       horizon=horizon, sl_lo=sl_lo, sl_hi=sl_hi,
+                                                       outcome=outcome, limit=limit, offset=offset))
 
 
 @app.get("/api/quant/model-inspect", tags=["QuantResearch"],
@@ -377,6 +390,12 @@ def quant_trades_journal(split: str = "val", limit: int = 100, year: int | None 
          summary="Validateur indépendant : valeurs affichées vs valeurs recalculées depuis les artefacts bruts")
 def quant_validate() -> dict:
     return metrics_engine.cached("quant_validate", 60.0, quant_research_service.validate_quant_artifacts)
+
+
+@app.get("/api/quant/rl-episode", tags=["QuantResearch"],
+         summary="Transitions RL réelles par step (PPO training replay, reward décomposé)")
+def quant_rl_episode(variant: str = "A", seed: int = 1729, start: int = 0, limit: int = 250) -> dict:
+    return quant_research_service.get_rl_episode(variant=variant, seed=seed, start=start, limit=limit)
 
 
 # ----------------------------- Metrics Engine ----------------------------- #

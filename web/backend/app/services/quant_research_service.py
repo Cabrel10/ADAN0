@@ -301,7 +301,7 @@ def get_data_audit() -> dict[str, Any]:
 
 def inspect_mtf_state(split: str = "val", state_index: int = 0) -> dict[str, Any]:
     """Section D: Multi-timeframe (5m / 1h / 4h) exact causal alignment & candidate plan inspection."""
-    folder = "val_v2_stride7" if split == "val" else "train_v2_stride7"
+    folder = _folder_for_split(split)
     dpath = PLAN_DS_DIR / folder
     states_path = dpath / "states.parquet"
     plans_path = dpath / "plans.parquet"
@@ -386,37 +386,43 @@ def inspect_mtf_state(split: str = "val", state_index: int = 0) -> dict[str, Any
         "shape_prev": {k: float(row[f"shape_4h_prev.{k}"]) for k in ("body_signed", "upper_wick", "lower_wick", "close_pos", "range_atr")},
     }
 
-    p_df = _cached(
-        f"plans_{folder}",
-        300.0,
-        lambda: pq.read_table(
-            plans_path,
-            columns=[
-                "plan_id", "state_id", "direction", "sl_pct", "tp_r", "horizon",
+    def _state_cols():
+        schema = _schema_of(folder)
+        cols = ["plan_id", "state_id", "direction", "sl_pct", "tp_r", "horizon",
                 "entry_timestamp", "entry", "exit_price", "outcome_end_ts", "label_available_ts",
                 "Y_TP_FIRST", "Y_SL_FIRST", "TIMEOUT", "Y_WIN", "MFE", "MAE",
                 "TIME_TO_TP", "TIME_TO_SL", "NET_RETURN", "sl_min_bound", "sl_max_bound", "fees_rt",
-                "portfolio_context_json",
-            ],
-        ).to_pandas(),
+                "portfolio_context_json"]
+        if "tp_pct" in schema:
+            cols.append("tp_pct")
+        return cols
+
+    p_df = _cached(
+        f"plans_{folder}",
+        300.0,
+        lambda: pq.read_table(plans_path, columns=_state_cols()).to_pandas(),
     )
     state_plans = p_df[p_df["state_id"] == state_id].copy()
+    sort_keys = ["tp_pct" if "tp_pct" in state_plans.columns else "tp_r", "horizon", "sl_pct"]
     plans_list = []
-    for _, pr in state_plans.sort_values(["tp_r", "horizon", "sl_pct"]).iterrows():
+    for _, pr in state_plans.sort_values(sort_keys).iterrows():
         entry_px = float(pr["entry"])
         sl_pct = float(pr["sl_pct"])
-        tp_r = float(pr["tp_r"])
+        tp = _plan_tp({"tp_r": pr["tp_r"], "entry": pr["entry"],
+                       "tp_pct": pr.get("tp_pct")}, sl_pct)
         plans_list.append({
             "plan_id": str(pr["plan_id"]),
             "plan_id_short": str(pr["plan_id"])[:12],
             "direction": str(pr["direction"]),
             "sl_pct": sl_pct,
-            "tp_r": tp_r,
+            "tp_mode": tp["tp_mode"],
+            "tp_r": tp["tp_r"],
+            "tp_pct": tp["tp_pct"],
             "horizon_bars": int(pr["horizon"]),
             "horizon_hours": round(int(pr["horizon"]) * 5.0 / 60.0, 1),
             "entry_price": entry_px,
             "stop_price": round(entry_px * (1.0 - sl_pct), 2),
-            "target_price": round(entry_px * (1.0 + sl_pct * tp_r), 2),
+            "target_price": tp["target_price"],
             "exit_price": float(pr["exit_price"]),
             "entry_ts": str(pr["entry_timestamp"]),
             "outcome_end_ts": str(pr["outcome_end_ts"]),
@@ -461,13 +467,105 @@ def _ohlcv_5m() -> pd.DataFrame:
     global _OHLCV_5M
     if _OHLCV_5M is None:
         path = REPO / "data" / "processed" / "BTCUSDT_binance" / "BTCUSDT_5m_featured.parquet"
-        df = pd.read_parquet(path, columns=["open", "high", "low", "close", "volume"])
+        cols = ["open", "high", "low", "close", "volume", "ema_20_ratio", "macdh_12_26_9", "rsi_14", "atr_pct"]
+        df = pd.read_parquet(path, columns=cols)
         df.index = pd.to_datetime(df.index)
         _OHLCV_5M = df.sort_index()
     return _OHLCV_5M
 
 
-_PLAN_COLS = [
+_OHLCV_HTF: dict[str, pd.DataFrame | None] = {}
+
+
+def _ohlcv_tf(tf: str) -> pd.DataFrame:
+    """Séries OHLCV réelles 1h/4h (mêmes parquets que la donnée d'entrée)."""
+    if tf not in _OHLCV_HTF:
+        path = REPO / "data" / "processed" / "BTCUSDT_binance" / f"BTCUSDT_{tf}_featured.parquet"
+        if not path.exists():
+            raise FileNotFoundError(f"OHLCV {tf} absente: {path}")
+        df = pd.read_parquet(path, columns=["open", "high", "low", "close", "volume"])
+        df.index = pd.to_datetime(df.index)
+        _OHLCV_HTF[tf] = df.sort_index()
+    return _OHLCV_HTF[tf]
+
+
+def _tf_series_chart(tfd: pd.DataFrame, *, decision_open: pd.Timestamp, entry_ts: pd.Timestamp,
+                     real_exit_ts: pd.Timestamp, entry_px: float, exit_px: float,
+                     outcome: str, bar_minutes: int, pre_n: int) -> dict:
+    """Fenêtre visuelle d'un état sur un TF supérieur — les bougies RÉELLES.
+
+    ctx  : les `pre_n` dernières bougies 1h/4h FERMÉES avant la barre en formation
+    forming : la bougie en cours à la décision (c'est elle que c1h/c4h résument)
+    path : bougies de la décision jusqu'à la clôture du plan (évaluation, non causal)
+    Marquées ENTRY/EXIT alignées sur la bougie contenant le timestamp.
+    """
+    step = pd.Timedelta(minutes=bar_minutes)
+    forming_start = decision_open.floor(step)
+    pos_start = int(tfd.index.searchsorted(forming_start))
+    n = len(tfd)
+
+    rows = []
+    for p in range(max(0, pos_start - pre_n), min(n, pos_start + len(tfd) // 2)):
+        ts = tfd.index[p]
+        phase = "past" if ts < forming_start else ("forming" if ts == forming_start else "future")
+        rows.append({"idx": p, "ts": ts, "phase": phase})
+        if ts >= real_exit_ts:
+            break
+
+    out = []
+    for r in rows:
+        bar = tfd.iloc[r["idx"]]
+        out.append({
+            "time": int(r["ts"].timestamp()), "iso": r["ts"].isoformat(),
+            "open": round(float(bar["open"]), 2), "high": round(float(bar["high"]), 2),
+            "low": round(float(bar["low"]), 2), "close": round(float(bar["close"]), 2),
+            "volume": round(float(bar["volume"]), 2), "phase": r["phase"],
+        })
+
+    def _snap(ts: pd.Timestamp) -> int:
+        return int(pd.Timestamp(ts).floor(step).timestamp())
+
+    markers = [
+        {"time": _snap(entry_ts), "kind": "ENTRY", "position": "belowBar", "shape": "arrowUp",
+         "color": "#22D3EE", "text": f"ENTRY {entry_px:.2f}", "price": entry_px},
+        {"time": _snap(real_exit_ts), "kind": "EXIT", "position": "aboveBar", "shape": "circle",
+         "color": "#22C55E" if outcome == "TP_FIRST" else ("#EF4444" if outcome == "SL_FIRST" else "#F59E0B"),
+         "text": f"CLOSE ({outcome}) {exit_px:.2f}", "price": exit_px},
+    ]
+    complete = bool(len(out) and out[-1]["time"] >= _snap(real_exit_ts)) and pos_start >= pre_n
+    return {"bar_minutes": bar_minutes, "pre_n": pre_n, "candles": out,
+            "markers": markers, "window_complete": complete}
+
+
+# Split → dossier dataset. Les canons cohabitent sans écrasement :
+#  - (train|val)_v2_stride7  : canon R_MULTIPLE (tp_r 1.5/2.5/3.5, horizons 144/288)
+#  - (train|val)_tppct_v1    : scan enveloppe PRICE_PCT (tp_pct 1–3 %, R dérivé du SL)
+_SPLIT_FOLDERS = {
+    "train": "train_v2_stride7", "val": "val_v2_stride7",
+    "train_tppct": "train_tppct_v1", "val_tppct": "val_tppct_v1",
+}
+
+
+def _folder_for_split(split: str) -> str:
+    folder = _SPLIT_FOLDERS.get(split or "val")
+    if folder is None:
+        raise ValueError(f"split inconnu: {split!r} — valides: {sorted(_SPLIT_FOLDERS)}")
+    if not (PLAN_DS_DIR / folder).is_dir():
+        raise ValueError(f"dataset absent: data/plan_dataset/{folder} (aucun fichier fictif)")
+    return folder
+
+
+def _split_has_pct(split: str) -> bool:
+    """Le canon PRICE_PCT expose une colonne tp_pct ; le canon R_MULTIPLE non."""
+    try:
+        p_df = _plans(split)
+        return "tp_pct" in p_df.columns and bool(p_df["tp_pct"].notna().any())
+    except Exception:
+        return False
+
+
+# Colonnes plans par canon : basics communs + colonnes optionnelles par schéma réel.
+_PLAN_BASE_COLS = [
     "plan_id", "state_id", "direction", "sl_pct", "tp_r", "horizon",
     "entry_timestamp", "entry", "exit_price", "outcome_end_ts", "label_available_ts",
     "Y_TP_FIRST", "Y_SL_FIRST", "TIMEOUT", "Y_WIN", "MFE", "MAE",
@@ -475,15 +573,41 @@ _PLAN_COLS = [
     "portfolio_context_json",
 ]
 
+_SCHEMA_CACHE: dict[str, set[str]] = {}
+
+
+def _schema_of(folder: str) -> set[str]:
+    if folder not in _SCHEMA_CACHE:
+        path = PLAN_DS_DIR / folder / "plans.parquet"
+        _SCHEMA_CACHE[folder] = set(pq.ParquetFile(path).schema_arrow.names)
+    return _SCHEMA_CACHE[folder]
+
 
 def _plans(split: str) -> pd.DataFrame:
-    folder = "val_v2_stride7" if split == "val" else "train_v2_stride7"
+    folder = _folder_for_split(split)
+    schema = _schema_of(folder)
+    cols = _PLAN_BASE_COLS + ["fees_rt"] + (["tp_pct"] if "tp_pct" in schema else [])
     path = PLAN_DS_DIR / folder / "plans.parquet"
-    return _cached(f"plans_full_{folder}", 300.0, lambda: pq.read_table(path, columns=_PLAN_COLS).to_pandas())
+    return _cached(f"plans_full_{folder}", 300.0, lambda: pq.read_table(
+        path, columns=[c for c in cols if c in schema]).to_pandas())
+
+def _plan_tp(spec: dict, sl_pct: float) -> dict:
+    """Canon-aware TP: PRICE_PCT (tp_pct en prix) sinon R_MULTIPLE (tp_r)."""
+    if spec.get("tp_pct") is not None and pd.notna(spec.get("tp_pct")):
+        tp_pct = float(spec["tp_pct"])
+        return {"tp_mode": "PRICE_PCT", "tp_pct": tp_pct,
+                "tp_r": round(tp_pct / sl_pct, 6),
+                "target_price": round(float(spec["entry"]) * (1.0 + tp_pct), 2),
+                "tp_title": f"TP {tp_pct*100:.1f}%"}
+    tp_r = float(spec["tp_r"])
+    entry = float(spec["entry"])
+    return {"tp_mode": "R_MULTIPLE", "tp_pct": None, "tp_r": tp_r,
+            "target_price": round(entry * (1.0 + sl_pct * tp_r), 2),
+            "tp_title": f"TP {tp_r}R"}
 
 
 def _states(split: str) -> pd.DataFrame:
-    folder = "val_v2_stride7" if split == "val" else "train_v2_stride7"
+    folder = _folder_for_split(split)
     path = PLAN_DS_DIR / folder / "states.parquet"
     return _cached(f"states_slim_{folder}", 300.0, lambda: pq.read_table(
         path, columns=["state_id", "decision_open_ts", "decision_close_ts",
@@ -492,9 +616,16 @@ def _states(split: str) -> pd.DataFrame:
 
 
 def get_trade_index(split: str = "val") -> dict[str, Any]:
+    # CANON datasets régénérés (2026-11-02) : uniquement horizons 144/288.
+    # L'ancien canon 48 (4h) n'existe plus dans ce dataset ; artifacts de
+    # sélection historiques (selection_test*.jsonl) ont été mesurés sur le
+    # dataset archivé 3-horizons / canon 48 et restent référencés tels quels.
     s_df = _states(split)
     p_df = _plans(split)
-    canon = p_df[(p_df["tp_r"] == 1.5) & (p_df["horizon"] == 48)].copy()
+    if _split_has_pct(split):
+        canon = p_df[(p_df["tp_pct"] == 0.02) & (p_df["horizon"] == 144)].copy()
+    else:
+        canon = p_df[(p_df["tp_r"] == 1.5) & (p_df["horizon"] == 144)].copy()
     canon["sl_rank"] = canon.groupby("state_id")["sl_pct"].rank(method="first")
     canon = canon[canon["sl_rank"] == 4]
     order = {sid: i for i, sid in enumerate(s_df["state_id"])}
@@ -508,9 +639,85 @@ def get_trade_index(split: str = "val") -> dict[str, Any]:
         "status": "valid",
         "computed_at": _now_iso(),
         "split": split,
+        "tp_mode": "PRICE_PCT" if _split_has_pct(split) else "R_MULTIPLE",
+        "canon": {
+            "tp_filter": 0.02 if _split_has_pct(split) else 1.5,
+            "tp_field": "tp_pct" if _split_has_pct(split) else "tp_r",
+            "note": "index de navigation = 1 plan canon par état (PRICE_PCT: tp_pct=0.02 ; R_MULTIPLE: tp_r=1.5), horizon 144",
+        },
         "total_states": int(len(s_df)),
         "counts": {k: len(v) for k, v in out.items()},
         "indices": out,
+    }
+
+
+def get_cell_states(split: str = "val_tppct", tp_pct: float | None = None, tp_r: float | None = None,
+                    horizon: int = 144, sl_lo: float | None = None, sl_hi: float | None = None,
+                    outcome: str | None = None, limit: int = 12, offset: int = 0) -> dict[str, Any]:
+    """États d'une cellule de scan (tp × horizon × bucket SL) — le pont scan → visuel.
+
+    Chaque ligne = un plan réel du dataset : state_index navigable par plan-window,
+    entry/stop/target issues du canon, issue réalisée et R net aux scénarios de frais.
+    """
+    s_df = _states(split)
+    p_df = _plans(split)
+    has_pct = _split_has_pct(split)
+    if has_pct and tp_pct is None:
+        raise ValueError("canon PRICE_PCT: fournir tp_pct (ex: 0.02)")
+    if not has_pct and tp_r is None:
+        raise ValueError("canon R_MULTIPLE: fournir tp_r (ex: 1.5)")
+
+    c = p_df[p_df["horizon"] == int(horizon)]
+    c = c[c["tp_pct"] == float(tp_pct)] if has_pct else c[c["tp_r"] == float(tp_r)]
+    if sl_lo is not None:
+        c = c[c["sl_pct"] >= float(sl_lo)]
+    if sl_hi is not None:
+        c = c[c["sl_pct"] < float(sl_hi)]
+    if outcome:
+        o = {"TP_FIRST": "Y_TP_FIRST", "SL_FIRST": "Y_SL_FIRST", "TIMEOUT": "TIMEOUT"}.get(outcome.upper())
+        if o is None:
+            raise ValueError("outcome inconnu: " + str(outcome))
+        c = c[c[o] == 1]
+
+    order = {sid: i for i, sid in enumerate(s_df["state_id"])}
+    c = c[c["state_id"].isin(order)].copy()
+    total = int(len(c))
+    c["state_index"] = c["state_id"].map(order)
+    c = c.sort_values("state_index").iloc[int(offset):int(offset) + int(limit)]
+
+    rows = []
+    for _, pr in c.iterrows():
+        sl_pct = float(pr["sl_pct"])
+        tp = _plan_tp({"tp_r": pr["tp_r"], "entry": pr["entry"], "tp_pct": pr.get("tp_pct")}, sl_pct)
+        oc = "TP_FIRST" if pr["Y_TP_FIRST"] == 1 else ("SL_FIRST" if pr["Y_SL_FIRST"] == 1 else "TIMEOUT")
+        rows.append({
+            "state_index": int(pr["state_index"]),
+            "state_id": str(pr["state_id"]),
+            "plan_id": str(pr["plan_id"]),
+            "decision_open_ts": str(pd.Timestamp(s_df.iloc[int(pr["state_index"])]["decision_open_ts"])),
+            "sl_pct": sl_pct,
+            "tp_mode": tp["tp_mode"], "tp_pct": tp["tp_pct"], "tp_r": tp["tp_r"],
+            "horizon_bars": int(pr["horizon"]),
+            "entry_price": float(pr["entry"]),
+            "stop_price": round(float(pr["entry"]) * (1 - sl_pct), 2),
+            "target_price": tp["target_price"],
+            "outcome": oc,
+            "net_return_r_02": round(float(pr["NET_RETURN"]) + (0.005 - 0.002) / sl_pct, 4),
+            "mfe_pct": round(float(pr["MFE"]), 5),
+            "mae_pct": round(float(pr["MAE"]), 5),
+        })
+
+    return {
+        "status": "valid" if rows else "empty",
+        "computed_at": _now_iso(),
+        "split": split,
+        "tp_mode": "PRICE_PCT" if has_pct else "R_MULTIPLE",
+        "cell": {"tp_pct": tp_pct, "tp_r": tp_r, "horizon": int(horizon), "sl_lo": sl_lo, "sl_hi": sl_hi,
+                 "outcome": outcome},
+        "total_plans": total,
+        "offset": int(offset),
+        "limit": int(limit),
+        "states": rows,
     }
 
 
@@ -531,8 +738,12 @@ def get_plan_window(split: str = "val", state_index: int = 0, plan_id: str | Non
         if sel.empty:
             sel = sp.iloc[[0]]
     else:
-        sub = sp[(sp["tp_r"] == 1.5) & (sp["horizon"] == 48)].sort_values("sl_pct")
-        sel = sub.iloc[[len(sub) // 2]] if len(sub) else sp.iloc[[0]]
+        if "tp_pct" in sp.columns and bool(sp["tp_pct"].notna().any()):
+            sub = sp[(sp["tp_pct"] == 0.02) & (sp["horizon"] == 144)]
+        else:
+            sub = sp[(sp["tp_r"] == 1.5) & (sp["horizon"] == 144)]
+        sel = sub.sort_values("sl_pct")
+        sel = sel.iloc[[len(sel) // 2]] if len(sel) else sp.iloc[[0]]
     plan = sel.iloc[0]
 
     entry_ts = pd.Timestamp(plan["entry_timestamp"])
@@ -542,31 +753,13 @@ def get_plan_window(split: str = "val", state_index: int = 0, plan_id: str | Non
 
     ohlcv = _ohlcv_5m()
     win = ohlcv.loc[win_start:win_end]
-    candles = []
-    for ts, r in win.iterrows():
-        candles.append({
-            "time": int(ts.timestamp()),
-            "iso": ts.isoformat(),
-            "open": float(r["open"]),
-            "high": float(r["high"]),
-            "low": float(r["low"]),
-            "close": float(r["close"]),
-            "volume": float(r["volume"]),
-            "phase": "past" if ts < decision_open else ("decision" if ts == decision_open else "future"),
-        })
-
     entry_px = float(plan["entry"])
     sl_pct = float(plan["sl_pct"])
-    tp_r = float(plan["tp_r"])
+    tp = _plan_tp({"tp_r": plan["tp_r"], "entry": plan["entry"],
+                   "tp_pct": plan.get("tp_pct") if "tp_pct" in plan.index else None}, sl_pct)
+    tp_mode, tp_r, target_px = tp["tp_mode"], tp["tp_r"], tp["target_price"]
     stop_px = entry_px * (1.0 - sl_pct)
-    target_px = entry_px * (1.0 + sl_pct * tp_r)
     outcome = "TP_FIRST" if plan["Y_TP_FIRST"] == 1 else ("SL_FIRST" if plan["Y_SL_FIRST"] == 1 else "TIMEOUT")
-
-    fwd = win.loc[entry_ts:exit_ts]
-    mfe_ts = mae_ts = None
-    if len(fwd):
-        mfe_ts = fwd["high"].idxmax()
-        mae_ts = fwd["low"].idxmin()
 
     # Exact exit bar timestamp (if TP or SL hit earlier than horizon)
     t_tp = int(plan["TIME_TO_TP"])
@@ -578,6 +771,59 @@ def get_plan_window(split: str = "val", state_index: int = 0, plan_id: str | Non
     else:
         real_exit_ts = exit_ts
 
+    fwd = win.loc[entry_ts:exit_ts]
+    mfe_ts = mae_ts = None
+    if len(fwd):
+        mfe_ts = fwd["high"].idxmax()
+        mae_ts = fwd["low"].idxmin()
+
+    candles = []
+    r_latent_series = []
+    prev_r = 0.0
+
+    for ts, r in win.iterrows():
+        close_val = float(r["close"])
+        ema_ratio = float(r.get("ema_20_ratio", 0)) if pd.notna(r.get("ema_20_ratio")) else 0
+        ema20 = round(close_val / ema_ratio, 2) if ema_ratio > 0 else None
+        rsi14 = round(float(r["rsi_14"]), 2) if pd.notna(r.get("rsi_14")) else None
+        macd_hist = round(float(r["macdh_12_26_9"]), 4) if pd.notna(r.get("macdh_12_26_9")) else None
+        atr_pct = round(float(r["atr_pct"]), 5) if pd.notna(r.get("atr_pct")) else None
+
+        # Reconstructed lifecycle of the plan (not synthetic agent decisions)
+        is_in_plan = (entry_ts <= ts <= real_exit_ts)
+        r_latent = None
+        r_step = None
+        plan_status = None
+        if is_in_plan and sl_pct > 0:
+            # Mark-to-market latent return in R (with 0.5% scenario fee)
+            r_latent = round((close_val - entry_px) / (entry_px * sl_pct) - (0.005 / sl_pct), 4)
+            r_step = round(r_latent - prev_r, 4)
+            prev_r = r_latent
+            plan_status = "ENTRY" if ts == entry_ts else ("EXIT" if ts == real_exit_ts else "PLAN_OPEN")
+            r_latent_series.append({
+                "time": int(ts.timestamp()),
+                "r_latent": r_latent,
+                "r_step": r_step,
+            })
+
+        candles.append({
+            "time": int(ts.timestamp()),
+            "iso": ts.isoformat(),
+            "open": float(r["open"]),
+            "high": float(r["high"]),
+            "low": float(r["low"]),
+            "close": close_val,
+            "volume": float(r["volume"]),
+            "phase": "past" if ts < decision_open else ("decision" if ts == decision_open else "future"),
+            "ema20": ema20,
+            "rsi14": rsi14,
+            "macd_hist": macd_hist,
+            "atr_pct": atr_pct,
+            "r_latent": r_latent,
+            "r_step": r_step,
+            "plan_status": plan_status,
+        })
+
     markers = [
         {"time": int(entry_ts.timestamp()), "kind": "ENTRY", "position": "belowBar",
          "shape": "arrowUp", "color": "#22D3EE", "text": f"BUY {entry_px:.2f}", "price": entry_px},
@@ -586,6 +832,22 @@ def get_plan_window(split: str = "val", state_index: int = 0, plan_id: str | Non
          "color": "#F59E0B" if outcome == "TIMEOUT" else ("#22C55E" if outcome == "TP_FIRST" else "#EF4444"),
          "text": f"CLOSE ({outcome}) {float(plan['exit_price']):.2f}", "price": float(plan["exit_price"])},
     ]
+
+    # Intermediate bars (reconstructed holding state, explicit disclaimer)
+    step_num = 1
+    for ts, r in win.iterrows():
+        if entry_ts < ts < real_exit_ts:
+            markers.append({
+                "time": int(ts.timestamp()),
+                "kind": "PLAN_OPEN",
+                "position": "inBar",
+                "shape": "circle",
+                "color": "rgba(251, 191, 36, 0.45)",
+                "text": f"H+{step_num}",
+                "price": float(r["close"]),
+            })
+            step_num += 1
+
     if mfe_ts is not None:
         markers.append({"time": int(mfe_ts.timestamp()), "kind": "MFE", "position": "aboveBar",
                         "shape": "circle", "color": "#A78BFA", "text": f"MFE {float(plan['MFE'])*100:.2f}%",
@@ -598,14 +860,28 @@ def get_plan_window(split: str = "val", state_index: int = 0, plan_id: str | Non
     price_lines = [
         {"price": entry_px, "color": "#22D3EE", "title": "ENTRY"},
         {"price": stop_px, "color": "#EF4444", "title": f"SL ({sl_pct*100:.2f}%)"},
-        {"price": target_px, "color": "#22C55E", "title": f"TP {tp_r}R ({target_px:.2f})"},
+        {"price": target_px, "color": "#22C55E", "title": tp["tp_title"] + f" ({target_px:.2f})"},
     ]
 
     window_complete = bool(win.index.min() <= win_start) and bool(exit_ts <= win.index.max()) and len(fwd) > 0
+
+    # Fenêtres visuelles des TF supérieurs : bougies RÉELLES 1h (10 fermées) et
+    # 4h (6 fermées) avant la barre en formation + chemin jusqu'à la clôture du plan.
+    tf_charts = {}
+    for tf_name, bar_min, pre_n in (("1h", 60, 10), ("4h", 240, 6)):
+        try:
+            tfd = _ohlcv_tf(tf_name)
+            tf_charts[tf_name] = _tf_series_chart(
+                tfd, decision_open=decision_open, entry_ts=entry_ts, real_exit_ts=real_exit_ts,
+                entry_px=entry_px, exit_px=float(plan["exit_price"]), outcome=outcome,
+                bar_minutes=bar_min, pre_n=pre_n)
+        except Exception as exc:  # honest absence, jamais de graphe faux
+            tf_charts[tf_name] = {"status": "unavailable", "reason": str(exc), "candles": []}
+
     return {
         "status": "valid",
         "computed_at": _now_iso(),
-        "source": "data/processed/BTCUSDT_binance/BTCUSDT_5m_featured.parquet + data/plan_dataset/val_v2_stride7/plans.parquet",
+        "source": "data/processed/BTCUSDT_binance/BTCUSDT_{5m,1h,4h}_featured.parquet + data/plan_dataset/{folder}/plans.parquet",
         "split": split,
         "state_index": idx,
         "total_states": n,
@@ -618,11 +894,15 @@ def get_plan_window(split: str = "val", state_index: int = 0, plan_id: str | Non
         "candles": candles,
         "markers": markers,
         "price_lines": price_lines,
+        "r_latent_series": r_latent_series,
+        "tf_charts": tf_charts,
         "plan": {
             "plan_id": str(plan["plan_id"]),
             "direction": str(plan["direction"]),
             "sl_pct": sl_pct,
+            "tp_mode": tp_mode,
             "tp_r": tp_r,
+            "tp_pct": tp["tp_pct"],
             "horizon_bars": int(plan["horizon"]),
             "entry_ts": str(entry_ts),
             "exit_ts": str(real_exit_ts),
@@ -681,10 +961,34 @@ def inspect_model_decision(
     """
     import torch
     import torch.nn.functional as F
-    from adan_trading_bot.models.grouped_perception import encode_plan, encode_state
+    try:
+        from adan_trading_bot.models.grouped_perception import encode_plan, encode_state
+    except ModuleNotFoundError:
+        return {
+            "status": "unavailable",
+            "error": "Model inspection requires adan_trading_bot package in PYTHONPATH",
+            "checkpoint": checkpoint,
+        }
 
-    model, ckpt_rel = _get_plan_model(checkpoint)
-    folder = "val_v2_stride7" if split == "val" else "train_v2_stride7"
+    try:
+        model, ckpt_rel = _get_plan_model(checkpoint)
+    except ValueError as exc:
+        return {
+            "status": "not_available",
+            "error": f"Checkpoint rejeté par le garde strict : {exc}",
+            "checkpoint": checkpoint,
+            "reason": ("Garde de version strict : le checkpoint v2 (canon 3-horizons) est "
+                       "mathématiquement incompatible avec le code v3_residual_fix (z5m_pure). "
+                       "Le checkpoint v3 remplacera le défaut dès son entraînement."),
+        }
+    except (OSError, FileNotFoundError, ModuleNotFoundError) as exc:
+        return {
+            "status": "not_available",
+            "error": f"Artefact ou environment indisponible : {exc}",
+            "checkpoint": checkpoint,
+            "reason": "Vérifier l'existence du checkpoint et le répertoire de travail du backend (config/ relatif au dépôt).",
+        }
+    folder = _folder_for_split(split)
     dpath = PLAN_DS_DIR / folder
     s_df = _cached(f"states_{folder}", 300.0, lambda: pq.read_table(dpath / "states.parquet").to_pandas())
     p_df = _plans(split)
@@ -903,7 +1207,7 @@ def inspect_model_decision(
 
 def get_selected_trades_journal(split: str = "val", limit: int = 100, year: int | None = None, outcome_filter: str | None = None) -> dict[str, Any]:
     """Phase 4: Populate the Trades tab & journal from real VAL states and their selected TP=1.5R plans."""
-    folder = "val_v2_stride7" if split == "val" else "train_v2_stride7"
+    folder = _folder_for_split(split)
     s_df = _states(split)
     p_df = _plans(split)
 
@@ -1060,4 +1364,51 @@ def validate_quant_artifacts() -> dict[str, Any]:
         "all_match": all_match,
         "paper_execution_status": "NOT_EXECUTED_IN_RESEARCH_MODE",
         "checks": checks,
+    }
+
+
+def get_rl_episode(variant: str = "A", seed: int = 1729, start: int = 0, limit: int = 250) -> dict[str, Any]:
+    """Retrieve historical PPO RL transitions step-by-step with decomposed reward components."""
+    base_dir = REPO / "data" / "observability" / "ppo_historical_abc_sealed_v2"
+    path = base_dir / f"{variant}_seed_{seed}" / "transitions.jsonl"
+    if not path.exists():
+        # Fallback to alternative directory if sealed_v2 variant missing
+        alt = REPO / "data" / "observability" / "ppo_historical_abc" / f"{variant}_seed_{seed}" / "transitions.jsonl"
+        if alt.exists():
+            path = alt
+        else:
+            return {
+                "status": "not_available",
+                "error": f"Aucun log de transition trouvé pour variant={variant}, seed={seed}",
+                "variant": variant,
+                "seed": seed,
+            }
+
+    transitions = []
+    total = 0
+    with open(path, "r", encoding="utf-8") as f:
+        for i, line in enumerate(f):
+            total += 1
+            if i < start or len(transitions) >= limit:
+                continue
+            try:
+                transitions.append(json.loads(line))
+            except Exception:
+                pass
+
+    return {
+        "status": "valid",
+        "variant": variant,
+        "seed": seed,
+        "total_steps": total,
+        "start": start,
+        "limit": limit,
+        "count": len(transitions),
+        "transitions": transitions,
+        "has_market_timestamp": any("market_timestamp" in t for t in transitions),
+        "source": str(path.relative_to(REPO)),
+        "notice": (
+            "Transitions RL PPO historiques : séquence séquentielle par step d'entraînement. "
+            "Les composantes de reward sont issues de l'environnement réel."
+        ),
     }

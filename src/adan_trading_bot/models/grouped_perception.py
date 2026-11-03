@@ -203,12 +203,21 @@ class TemporalEncoder(nn.Module):
 
 class GroupedRelationalPerception(nn.Module):
     PERCEPTION_VERSION = "film_cascade_v3_residual_fix"
+    # Diagnostic control arm ONLY: pre-residual cascade (z5m FiLM-modulated inside
+    # cascade_proj). Distinct version string so PlanModel's strict guard can never
+    # admit it for live decisions — it exists to measure what the residual fix changes.
+    V2_LEGACY_VERSION = "film_cascade_v2_film_mod_legacy"
 
-    def __init__(self, layout, graph, availability_contract, dim=64, z_dim=128, heads=4, flat: bool = False):
+    def __init__(self, layout, graph, availability_contract, dim=64, z_dim=128, heads=4, flat: bool = False,
+                 variant: str = "v3_residual"):
         super().__init__()
         self.layout = layout
         self.flat = bool(flat)
-        self.perception_version = "flat_v1" if self.flat else self.PERCEPTION_VERSION
+        if variant not in ("v3_residual", "v2_film_legacy"):
+            raise ValueError(f"Unknown perception variant: {variant}")
+        self.variant = variant
+        self.perception_version = "flat_v1" if self.flat else (
+            self.PERCEPTION_VERSION if self.variant == "v3_residual" else self.V2_LEGACY_VERSION)
         self.bar = GroupScalarEncoder(len(layout.bar), group_edge_index(graph, availability_contract, layout.bar), dim)
         self.c1h = GroupScalarEncoder(len(layout.c1h), group_edge_index(graph, availability_contract, layout.c1h), dim)
         self.c4h = GroupScalarEncoder(len(layout.c4h), group_edge_index(graph, availability_contract, layout.c4h), dim)
@@ -250,8 +259,12 @@ class GroupedRelationalPerception(nn.Module):
             # 3) FiLM optionnel 1h->5m (gardé pour compatibilité gradient)
             gamma_5m, beta_5m = self.film_1h_to_5m(z1h_mod).chunk(2, dim=-1)
             z5m_modulated = self.norm_5m((1.0 + gamma_5m) * z5m + beta_5m)
-            # 4) CORRECTION: Connexion résiduelle DIRECTE (z5m pur + z1h_mod + z4h)
-            #    Permet à la décision de voir les 3 échelles sans passer par FiLM
-            pooled = self.cascade_proj(torch.cat([z4h, z1h_mod, z5m], dim=-1))
+            # 4) Aiguillage v2/v3 : le bras contrôle CONSUMER l'ancien schéma
+            #    z5m FiLM-modulé dans cascade_proj (archi exacte d'avant 9d1da39) ;
+            #    le v3 résiduel expose z5m PUR + z1h_mod + z4h.
+            if self.variant == "v2_film_legacy":
+                pooled = self.cascade_proj(torch.cat([z4h, z1h_mod, z5m_modulated], dim=-1))
+            else:
+                pooled = self.cascade_proj(torch.cat([z4h, z1h_mod, z5m], dim=-1))
         gamma, beta = self.film(torch.cat([plan, portfolio], dim=-1)).chunk(2, dim=-1)
         return self.head((1.0 + gamma) * pooled + beta)

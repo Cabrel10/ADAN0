@@ -281,6 +281,8 @@ export const api = {
     return get<any>(`/api/quant/trades-journal?${q}`);
   },
   quantValidate: () => get<any>("/api/quant/validate"),
+  quantRlEpisode: (variant = "A", seed = 1729, start = 0, limit = 250) =>
+    get<any>(`/api/quant/rl-episode?variant=${variant}&seed=${seed}&start=${start}&limit=${limit}`),
 };
 
 // ---- Reliable metrics types (with provenance) ----

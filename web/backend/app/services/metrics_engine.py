@@ -267,13 +267,16 @@ def validate(limit: int = 5000) -> dict[str, Any]:
         "expectancy": cmp("expectancy", tol=1e-4),
     }
     all_ok = all(c["match"] for c in checks.values())
-    any_data = any(c["dashboard"] is not None or c["recomputed"] is not None
-                   for c in checks.values())
+    # n_closed == 0 means no real trades exist — report not_available, not valid
+    n_closed_dash = checks["n_closed"]["dashboard"]
+    n_closed_val = n_closed_dash.get("value", n_closed_dash) if isinstance(n_closed_dash, dict) else n_closed_dash
+    n_closed_recomp = checks["n_closed"]["recomputed"]
+    has_real_data = (n_closed_val or 0) > 0 or (n_closed_recomp or 0) > 0
     return {
         "source": src,
         "computed_at": _now_iso(),
-        "status": ("mismatch" if not all_ok else ("valid" if any_data else "not_available")),
-        "unavailable_reason": (None if any_data else
+        "status": ("mismatch" if not all_ok else ("valid" if has_real_data else "not_available")),
+        "unavailable_reason": (None if has_real_data else
                                "Aucun trade exécuté : les trades candidats sont des plans de recherche, pas des exécutions."),
         "all_match": all_ok,
         "checks": checks,

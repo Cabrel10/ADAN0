@@ -48,7 +48,7 @@ CONFIG = {
     'train_states': 8000,
     'val_states': 6000,
     'stride': 7,                      # coprime with 12 -> all 12 hourly phases
-    'horizons': [48, 144, 288],
+    'horizons': [144, 288],           # 12h et 24h uniquement (48=4h retiré, trop court pour TP 1.5R)
     'extended_sl_grid': True,         # 4% and 5% stops, account rule 4% x 80%
     'tp_grid': list(TP_GRID_R),       # frozen {1.5, 2.5, 3.5} R
     'train_dir': 'data/plan_dataset/train_v2_stride7',
@@ -70,6 +70,16 @@ CONFIG = {
     'model_root': 'models/plan_system_one_v2_long',
     'min_available_bytes': 350 * 1024 ** 2,
     'min_combined_bytes': 1200 * 1024 ** 2,
+    # Price-pct research envelope (scan_tppct_v1). TP is fixed in PRICE percent
+    # and R is derived from the SL (tp_r = tp_pct / sl_pct, sane band [0.5, 6]).
+    # Freeze BEFORE looking at VAL; touched only by stages dt/st.
+    'tp_pct_grid': [0.010, 0.015, 0.020, 0.025, 0.030],
+    'tp_pct_horizons': [48, 144, 288, 360],
+    'tp_pct_train_dir': 'data/plan_dataset/train_tppct_v1',
+    'tp_pct_val_dir': 'data/plan_dataset/val_tppct_v1',
+    'tp_pct_extended_sl_grid': True,
+    'scan_fees_tppct': [0.004, 0.002, 0.005],   # central 0.4% RT, optimistic 0.2%, legacy 0.5%
+    'scan_report_tppct': 'data/observability/scan_tppct_v1.json',
 }
 
 
@@ -373,7 +383,198 @@ def stage_s() -> None:
     print(json.dumps(summary, indent=2), flush=True)
 
 
-# --------------------------------------------------------------------------- stage M
+# --------------------------------------------------------------------------- stage stppct
+TPPCT_KEYS = ['tp_pct', 'horizon', 'sl_bucket']
+
+
+def _tppct_cell_frame(directory: Path, split: str) -> pd.DataFrame:
+    states = pd.read_parquet(directory / 'states.parquet', columns=['state_id', 'decision_open_ts'])
+    plans = pd.read_parquet(directory / 'plans.parquet',
+                            columns=['state_id', 'tp_r', 'tp_pct', 'horizon', 'sl_pct', 'NET_RETURN',
+                                     'Y_TP_FIRST', 'Y_SL_FIRST', 'TIMEOUT', 'Y_WIN', 'MFE'])
+    frame = plans.merge(states, on='state_id', how='left')
+    frame['phase'] = pd.to_datetime(frame.decision_open_ts).dt.minute // 5 + 1
+    frame['day'] = pd.to_datetime(frame.decision_open_ts).dt.floor('D')
+    frame['sl_bucket'] = pd.cut(frame.sl_pct, SL_EDGES, right=False)
+    frame['year'] = pd.to_datetime(frame.decision_open_ts).dt.year
+    frame['split'] = split
+    return frame
+
+
+def _tppct_reprice(frame: pd.DataFrame, fee_rt: float, stored_fee: float) -> np.ndarray:
+    """Gross is defined as stored NET + stored_fee/sl; never relabel, just re-price."""
+    gross = frame.NET_RETURN.to_numpy() + stored_fee / frame.sl_pct.to_numpy()
+    return gross - fee_rt / frame.sl_pct.to_numpy()
+
+
+def _tppct_cells(frame: pd.DataFrame, *, label: str, value: str) -> dict:
+    """Absolute gate scan: EV > 0 AND CI95_low > 0 (user envelope test).
+
+    Bootstrap is day-blocked exactly like stage_s; gates (>=200 states,
+    >=500 plans per cell) are the pre-registered stage_s values, restated.
+    """
+    cells = frame.groupby(TPPCT_KEYS, observed=True).agg(
+        n=('NET_RETURN', 'size'), states=('state_id', 'nunique'),
+        ev=(value, 'mean'), tp_first=('Y_TP_FIRST', 'mean'),
+        sl_first=('Y_SL_FIRST', 'mean'), timeout=('TIMEOUT', 'mean'), win=('Y_WIN', 'mean')).reset_index()
+    marginal = frame.groupby(['tp_pct', 'horizon', 'sl_bucket'], observed=True)[value].mean().rename('ev_unconditional')
+    cells = cells.merge(marginal, on=['tp_pct', 'horizon', 'sl_bucket'], how='left')
+    cells['excess'] = cells.ev - cells.ev_unconditional
+    rng = np.random.default_rng(1729)
+    boots = []
+    for _, row in cells.iterrows():
+        mask = ((frame.tp_pct == row.tp_pct) & (frame.horizon == row.horizon)
+                & (frame.sl_pct <= row.sl_bucket.right if pd.notna(row.sl_bucket.right) else True)
+                & (frame.sl_pct >= row.sl_bucket.left if pd.notna(row.sl_bucket.left) else True)).to_numpy()
+        low, high, _ = _block_bootstrap_ci(frame, mask, value, CONFIG['scan_bootstrap'], rng)
+        boots.append((low, high))
+    cells['ci_low'] = [b[0] for b in boots]
+    cells['ci_high'] = [b[1] for b in boots]
+    eligible = cells[(cells.states >= CONFIG['scan_min_states']) & (cells.n >= CONFIG['scan_min_plans'])].copy()
+    eligible['passes_abs'] = (eligible.ev > 0) & (eligible.ci_low > 0)
+    eligible['passes_excess'] = (eligible.excess > 0) & (eligible.ci_low > 0)
+    return {'label': label, 'cells': len(cells), 'eligible_cells': len(eligible),
+            'passing_abs': int(eligible.passes_abs.sum()), 'passing_excess': int(eligible.passes_excess.sum()),
+            'gate': {'min_states': CONFIG['scan_min_states'], 'min_plans': CONFIG['scan_min_plans']},
+            'best_abs': eligible.sort_values('ev', ascending=False).head(10).to_dict('records'),
+            'best_excess': eligible.sort_values('excess', ascending=False).head(10).to_dict('records')}
+
+
+def _tppct_best_sl(frame: pd.DataFrame, value: str) -> list:
+    """Best SL per (tp_pct, horizon): the SL is the degree of freedom here."""
+    grid = frame.groupby(['tp_pct', 'horizon', 'sl_pct'], observed=True).agg(
+        n=('NET_RETURN', 'size'), states=('state_id', 'nunique'),
+        ev=(value, 'mean'), tp_first=('Y_TP_FIRST', 'mean'), sl_first=('Y_SL_FIRST', 'mean')).reset_index()
+    rng = np.random.default_rng(1729)
+    rows = []
+    for _, row in grid.iterrows():
+        mask = ((frame.tp_pct == row.tp_pct) & (frame.horizon == row.horizon)
+                & (np.isclose(frame.sl_pct, row.sl_pct, rtol=0, atol=1e-12))).to_numpy()
+        low, high, _ = _block_bootstrap_ci(frame, mask, value, CONFIG['scan_bootstrap'], rng)
+        rows.append({**row.to_dict(), 'ci_low': low, 'ci_high': high})
+    out = pd.DataFrame(rows)
+    return out.sort_values('ev', ascending=False).groupby(['tp_pct', 'horizon']).head(1).to_dict('records')
+
+
+def _tppct_hit_rate(frame: pd.DataFrame) -> list:
+    """TP touch rate independent of TP/SL ORDER: MFE is uncensored over the full
+    horizon (no stop at first resolution), so hit = MFE >= tp_pct is exact."""
+    hit = frame.assign(hit=frame.MFE >= frame.tp_pct)
+    return (hit.groupby(['tp_pct', 'horizon', 'year'], observed=True).hit.agg(['mean', 'size']).reset_index()
+            .rename(columns={'mean': 'hit_rate', 'size': 'n'}).to_dict('records'))
+
+
+def stage_st() -> None:
+    """Scan in the price-pct envelope: tp_pct grid, horizons 48-360, fees 0.4/0.2/0.5%."""
+    guard_memory('st')
+    stored_fee = None
+    frame_train = _tppct_cell_frame(ROOT / CONFIG['tp_pct_train_dir'], 'train')
+    frame_val = _tppct_cell_frame(ROOT / CONFIG['tp_pct_val_dir'], 'val')
+    manifests = {}
+    for name in (CONFIG['tp_pct_train_dir'], CONFIG['tp_pct_val_dir']):
+        m = json.loads((ROOT / name / 'manifest.json').read_text())
+        manifests[name] = m
+        if stored_fee is None:
+            stored_fee = float(m['fees_rt_assumption'])
+    reports = {}
+    for fee in CONFIG['scan_fees_tppct']:
+        tr, va = frame_train.copy(), frame_val.copy()
+        tr['net'] = _tppct_reprice(tr, fee, stored_fee)
+        va['net'] = _tppct_reprice(va, fee, stored_fee)
+        per_year = {}
+        for year in (2022, 2023):
+            subset = va[va.year == year]
+            if len(subset):
+                per_year[str(year)] = _tppct_cells(subset, label=f'val_{year}_fee_{fee}', value='net')
+        best = _tppct_best_sl(va, value='net')
+        take = _tppct_hit_rate(va[['tp_pct', 'horizon', 'year', 'MFE']])
+        reports[f'fee_{fee}'] = {'train': _tppct_cells(tr, label=f'train_fee_{fee}', value='net'),
+                                 'val_by_year': per_year,
+                                 'best_sl_per_cell_val_full': best,
+                                 'tp_hit_rate_val_by_year': take,
+                                 'stored_fee': stored_fee}
+    verdict = {}
+    for fee_key, rep in reports.items():
+        verdict[fee_key] = {
+            'train_passing_abs': rep['train']['passing_abs'],
+            'val_2022_passing_abs': (rep['val_by_year'].get('2022') or {}).get('passing_abs'),
+            'val_2023_passing_abs': (rep['val_by_year'].get('2023') or {}).get('passing_abs'),
+        }
+    payload = {'protocol': {
+        'envelope': {'tp_pct_grid': CONFIG['tp_pct_grid'], 'horizons': CONFIG['tp_pct_horizons'],
+                     'extended_sl_grid': CONFIG['tp_pct_extended_sl_grid'],
+                     'tp_r_limits': [0.5, 6.0],
+                     'note': 'TP fixed in price; R derived from SL (SL is the degree of freedom)'},
+        'fees_scenario': CONFIG['scan_fees_tppct'], 'stored_fee': stored_fee,
+        'bootstrap': {'draws': CONFIG['scan_bootstrap'], 'block': 'decision day'},
+        'gates': {'min_states': CONFIG['scan_min_states'], 'min_plans': CONFIG['scan_min_plans'],
+                  'pass_criterion': 'ABSOLUTE EV > 0 AND CI95_low > 0; legacy relative excess gate reported separately'},
+        'test_split_read': False,
+    }, 'reports': reports, 'verdict_summary': verdict}
+    out = ROOT / CONFIG['scan_report_tppct']
+    out.write_text(json.dumps(payload, indent=2, default=str) + '\n')
+    record('st', 'done', report=str(out.relative_to(ROOT)), summary=verdict)
+    print(json.dumps(verdict, indent=2), flush=True)
+
+
+def stage_dt() -> None:
+    """Build TRAIN/VAL in the PRICE_PCT research envelope (tp_r derived from SL).
+
+    Mirrors stage_d gates (phase coverage, independent oracle) on the new
+    versioned directories; the frozen tp_r canon paths stay untouched.
+    """
+    from adan_trading_bot.policy.geometry_engine import TP_MIN_R
+    guard_memory('dt')
+    raw_path = Path(PARQUET)
+    raw = pd.read_parquet(raw_path, columns=['open', 'high', 'low', 'close', 'volume'])
+    market = load_market_contract()
+    for split, cap, name in (('train', CONFIG['train_states'], CONFIG['tp_pct_train_dir']),
+                             ('val', CONFIG['val_states'], CONFIG['tp_pct_val_dir'])):
+        directory = ROOT / name
+        if valid_dataset(directory, split):
+            record('dt', 'reused', split=split, directory=name,
+                   states=int(json.loads((directory / 'manifest.json').read_text())['state_rows']))
+            continue
+        started = time.time()
+        states, plans, meta = build(
+            raw, split=split, max_states=cap, stride=CONFIG['stride'],
+            horizons=tuple(CONFIG['tp_pct_horizons']),
+            extended_sl_grid=CONFIG['tp_pct_extended_sl_grid'],
+            tp_grid=(TP_MIN_R,),
+            tp_pct_grid=tuple(CONFIG['tp_pct_grid']), market=market)
+        _write_dataset(directory, states, plans, meta, raw_path)
+        phased = pd.to_datetime(states.decision_open_ts).dt.minute // 5 + 1
+        shares = phased.value_counts(normalize=True)
+        payload = {
+            'split': split, 'directory': name, 'states': len(states), 'plans': len(plans),
+            'seconds': round(time.time() - started, 1),
+            'counters': meta['counters'], 'admitted_fraction': round(len(states) / meta['counters']['selected_decisions'], 4),
+            'phase_min_share': round(float(shares.min()), 4), 'phase_count': int(shares.size),
+            'reachability': [{'tp_pct': float(tp), 'horizon': int(h),
+                              'tp_first': round(float(g.Y_TP_FIRST.mean()), 4),
+                              'sl_first': round(float(g.Y_SL_FIRST.mean()), 4),
+                              'timeout': round(float(g.TIMEOUT.mean()), 4),
+                              'net_mean_R': round(float(g.NET_RETURN.mean()), 4), 'n': int(len(g))}
+                             for (tp, h), g in plans.groupby(['tp_pct', 'horizon'])],
+        }
+        if shares.size != 12 or shares.min() < 0.05:
+            record('dt', 'failed_phase_coverage', **payload)
+            raise SystemExit('dt failed: 12 hourly phases must each hold >= 5% of states')
+        # Independent scalar oracle on a bounded temporal sample (PRICE_PCT aware).
+        report = validate_dataset(min(CONFIG['oracle_states'], len(states)), CONFIG['stride'],
+                                  tuple(CONFIG['tp_pct_horizons']), split=split, dataset_dir=directory)
+        (directory / 'oracle_report.json').write_text(json.dumps(report, indent=2, default=str) + '\n')
+        bad = {k: v for k, v in report['field_divergences'].items() if v}
+        bad_checks = {k: v for k, v in report['contract_checks'].items() if v}
+        payload.update(oracle_states=report['states'], oracle_divergences=bad,
+                       oracle_contract_checks=bad_checks,
+                       oracle_report=str((directory / 'oracle_report.json').relative_to(ROOT)))
+        if bad or bad_checks:
+            record('dt', 'failed_oracle', **payload)
+            raise SystemExit(f'dt failed oracle: {bad} {bad_checks}')
+        record('dt', 'done', **payload)
+
+
 def _plan_only_baseline(train_dir: Path, val_dir: Path, out: Path) -> dict:
     """Trivial baseline: plan features only, no market state. If the network does
     not beat this, the extra perception is not demonstrated."""
@@ -465,12 +666,13 @@ def stage_p() -> None:
            note='PPO is deliberately gated behind a passing supervised pilot; launch manually after reading stage M.')
 
 
-STAGES = {'d': stage_d, 's': stage_s, 'm': stage_m, 'p': stage_p}
+STAGES = {'d': stage_d, 's': stage_s, 'm': stage_m, 'p': stage_p,
+          'dt': stage_dt, 'st': stage_st}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--stages', default='dsm', help='subset of d,s,m,p')
+    parser.add_argument('--stages', default='dsm', help='subset of d,s,m,p (canon) + dt,dt-build price-pct scan stages: dt,st')
     parser.add_argument('--reset', action='store_true', help='clear the pipeline state section only')
     args = parser.parse_args()
     if args.reset:
@@ -479,7 +681,15 @@ def main() -> None:
     LOG_DIR.mkdir(exist_ok=True)
     record('run', 'started', stages=args.stages, pid=os.getpid(),
            mem_available=available_bytes(), config=CONFIG)
-    for stage in [s for s in args.stages if s in STAGES]:
+    tokens = args.stages.replace(',', ' ').split()
+    stages_to_run = []
+    for token in tokens:
+        if token in STAGES:
+            stages_to_run.append(token)
+        elif all((c in STAGES) for c in token):        # legacy char form: 'dsm'
+            stages_to_run.extend(list(token))
+    failures = [token for token in tokens if token not in stages_to_run and not all((c in STAGES) for c in token)]
+    for stage in stages_to_run:
         print(f'=== stage {stage.upper()} {now()} ===', flush=True)
         STAGES[stage]()
     record('run', 'finished', stages=args.stages, pid=os.getpid())

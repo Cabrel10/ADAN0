@@ -61,7 +61,9 @@ def worker(arm,seed):
                 if direction in ('SHORT','SELL_SHORT'):raise ValueError('SHORT violates historical diagnostic SPOT guard')
                 if pos.size<0:raise ValueError('Negative inventory')
             action=np.asarray(self.locals['actions'][0]).tolist()
-            row={'step':self.num_timesteps,'proposed_action_vector':action,'cash_observed':float(pm.cash),
+            market_ts = str(env.get_current_date()) if hasattr(env, 'get_current_date') else info.get('market_timestamp')
+            row={'step':self.num_timesteps,'market_timestamp':market_ts,'decision_open_ts':market_ts,
+                'proposed_action_vector':action,'cash_observed':float(pm.cash),
                 'positions_open':len(positions),'reward':float(self.locals['rewards'][0]),'critic_value':critic,
                 'reward_components':info.get('reward_components'),'routing_observation':{k:v for k,v in info.items()
                     if any(w in k.lower() for w in ('action','reject','route','execut','trade','reason'))},

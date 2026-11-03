@@ -28,7 +28,7 @@ colab install -s "$SESSION" torch numpy pandas pyarrow scikit-learn
 # 3. Cloner le repo sur la VM
 echo ""
 echo "[3/8] Cloning ADAN0 repo on VM..."
-colab exec -s "$SESSION" -c "git clone https://github.com/YOUR_USERNAME/ADAN0.git /content/ADAN0 && cd /content/ADAN0 && git checkout genspark_ai_developer"
+colab exec -s "$SESSION" -- "git clone https://github.com/YOUR_USERNAME/ADAN0.git /content/ADAN0 && cd /content/ADAN0 && git checkout genspark_ai_developer"
 
 # 4. Upload datasets
 echo ""

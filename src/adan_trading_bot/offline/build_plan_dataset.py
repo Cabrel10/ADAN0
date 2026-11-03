@@ -29,12 +29,19 @@ RANGES = {'train': ('2017-01-01','2022-01-01'), 'val': ('2022-01-01','2024-01-01
 BUILD_CHUNK = 200          # decisions materialised per outcome batch (memory bound)
 
 
-def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,288), regime=None, market=None, count_only=False, asset="BTCUSDT", decision_timeframe="5m", extended_sl_grid=False, tp_grid=(3.5,)):
+def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,288), regime=None, market=None, count_only=False, asset="BTCUSDT", decision_timeframe="5m", extended_sl_grid=False, tp_grid=(3.5,), tp_pct_grid=None):
     if asset not in ('BTCUSDT','DOGEUSDT') or decision_timeframe not in ('5m','1h','4h'):
         raise ValueError('Unsupported diagnostic asset/decision clock')
     if split not in RANGES: raise ValueError('TEST dataset construction/evaluation is not authorized')
     if max_states <= 0 or stride <= 0 or not horizons or any(not isinstance(h,int) or h <= 0 for h in horizons):
         raise ValueError('Positive sample/stride/integer horizons required')
+    if tp_pct_grid is not None:
+        # PRICE_PCT research envelope (scan_tppct_v1): TP fixed in price, R derived
+        # from SL. Mutually exclusive with the frozen R-multiple grid (tp_grid
+        # must stay at its default singleton so the two modes never blend).
+        from adan_trading_bot.policy.geometry_engine import TP_PCT_GRID
+        if any(pct not in TP_PCT_GRID for pct in tp_pct_grid) or len(set(tp_pct_grid)) != len(tp_pct_grid) or not tp_pct_grid:
+            raise ValueError(f'TP pct grid must be a unique subset of frozen {TP_PCT_GRID}')
     if not tp_grid or any(tp not in TP_GRID_R for tp in tp_grid):
         raise ValueError(f'TP grid must be a subset of frozen {TP_GRID_R}')
     if not frame.index.is_unique or not frame.index.is_monotonic_increasing:
@@ -84,7 +91,7 @@ def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,
                 admitted=[]
                 for direction in market.entry_directions:
                     for horizon in horizons:
-                        for candidate in generate_candidate_grid(snapshot,direction,availability_contract=contract,horizon=horizon,market_contract=market,extended_sl_grid=extended_sl_grid,tp_grid=tp_grid):
+                        for candidate in generate_candidate_grid(snapshot,direction,availability_contract=contract,horizon=horizon,market_contract=market,extended_sl_grid=extended_sl_grid,tp_grid=tp_grid,tp_pct_grid=tp_pct_grid):
                             sizing=size_micro_position(regime,regime.initial_capital,candidate.sl_pct, direction=candidate.direction, market_contract=market)
                             if not sizing.ok: counters['risk_veto']+=1;continue
                             context={'scenario':'SYNTHETIC_FLAT_INITIAL_MICRO_CAPITAL',
@@ -106,9 +113,12 @@ def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,
                     'segment_id':segment_id,'atr_available_at':snapshot.atr_1h.available_at,**values})
                 for plan,context in admitted:
                     pending_plans.append(plan);pending_indices.append(i)
-                    pending_metadata.append({'state_id':state_id,'segment_id':segment_id,
+                    meta = {'state_id':state_id,'segment_id':segment_id,
                         'sl_min_bound':plan.sl_min_bound,'sl_max_bound':plan.sl_max_bound,
-                        'tp_status':plan.tp_status,'portfolio_context_json':json.dumps(context,sort_keys=True)})
+                        'tp_status':plan.tp_status,'portfolio_context_json':json.dumps(context,sort_keys=True)}
+                    if getattr(plan,'tp_pct',None) is not None:
+                        meta['tp_pct'] = plan.tp_pct
+                    pending_metadata.append(meta)
             if pending_plans:
                 outcomes=compute_plan_outcomes(b,pending_indices,pending_plans,fees_rt=fees_rt,market_contract=market)
                 rows=[]
@@ -147,6 +157,7 @@ def build(frame, *, split='train', max_states=5000, stride=12, horizons=(48,144,
     metadata={'version':VERSION,'split':split,'asset':asset,'decision_timeframe':decision_timeframe,'state_rows':len(states),'plan_rows':len(plans),
         'feature_names':names,'registry_sha256':hashlib.sha256(Path('config/feature_registry.json').read_bytes()).hexdigest(),
         'micro_capital_regime':asdict(regime),'max_states':max_states,'stride_bars':stride,'horizons':list(horizons),'extended_sl_grid':bool(extended_sl_grid),'tp_grid':list(tp_grid),
+        'tp_mode':('price_pct' if tp_pct_grid is not None else 'r_multiple'),'tp_pct_grid':list(tp_pct_grid) if tp_pct_grid is not None else [],
         'counters':counters,'warmup_bars':warmup,'purged_tail_bars_per_segment':horizon_max+1,
         'continuous_segments':len(segments),'start':str(states.decision_open_ts.min()),'end':str(states.decision_open_ts.max()),
         'outcome_function_sha256':source,'fees_rt_assumption':fees_rt,'market_contract':{**__import__('dataclasses').asdict(market),'cost_rt':market.cost_rt,'min_sl_for_costs':market.min_sl_for_costs},'market_contract_sha256':market.sha256(),'action_space_contract_sha256':market.action_space_sha256(),
@@ -173,8 +184,15 @@ if __name__=='__main__':
     ap.add_argument('--decision-timeframe',choices=('5m','1h','4h'),default='5m')
     ap.add_argument('--extended-sl-grid',action='store_true',help='Include 4%% and 5%% SL grid points and lift ATR ceiling for this variant only')
     ap.add_argument('--tp-grid',default='3.5',help='Comma-separated subset of frozen TP grid 1.5,2.5,3.5 (default 3.5 baseline only)')
+    ap.add_argument('--tp-pct-grid',default=None,help='PRICE_PCT mode: comma-separated subset of frozen TP price grid 0.010,0.015,0.020,0.025,0.030 (R is derived from SL; mutually exclusive with --tp-grid)')
     args=ap.parse_args()
     tp_grid=tuple(float(x) for x in args.tp_grid.split(','))
+    tp_pct_grid=None
+    if args.tp_pct_grid:
+        tp_pct_grid=tuple(float(x) for x in args.tp_pct_grid.split(','))
+        from adan_trading_bot.policy.geometry_engine import TP_PCT_GRID
+        if any(pct not in TP_PCT_GRID for pct in tp_pct_grid) or not tp_pct_grid:
+            ap.error(f'--tp-pct-grid must be a subset of {TP_PCT_GRID}')
     if any(tp not in TP_GRID_R for tp in tp_grid) or not tp_grid:
         ap.error(f'--tp-grid must be a subset of {TP_GRID_R}')
     output=args.output.resolve()
@@ -197,7 +215,7 @@ if __name__=='__main__':
     code_hashes={str(path):hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in code_paths}
     source_path=PARQUET if args.asset=='BTCUSDT' else f'data/processed/{args.asset}_binance/{args.asset}_5m_featured.parquet'
     raw=pd.read_parquet(source_path,columns=['open','high','low','close','volume'])
-    states,plans,metadata=build(raw,split=args.split,max_states=args.max_states,stride=args.stride,market=market,count_only=args.count_only,asset=args.asset,decision_timeframe=args.decision_timeframe,extended_sl_grid=args.extended_sl_grid,tp_grid=tp_grid)
+    states,plans,metadata=build(raw,split=args.split,max_states=args.max_states,stride=args.stride,market=market,count_only=args.count_only,asset=args.asset,decision_timeframe=args.decision_timeframe,extended_sl_grid=args.extended_sl_grid,tp_grid=tp_grid,tp_pct_grid=tp_pct_grid)
     metadata['preflight']={'pid':os.getpid(),'free_disk_bytes':free_disk,'memory_available_bytes':memory_available}
     metadata['git_dirty']=bool(subprocess.check_output(['git','diff','--name-only']).strip())
     metadata['git_commit']=generation_commit

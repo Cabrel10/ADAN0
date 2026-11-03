@@ -7880,6 +7880,8 @@ class MultiAssetChunkedEnv(gym.Env):
             ),
             # Rewards & Penalties
             "current_prices": current_prices,
+            "market_timestamp": str(self._get_current_timestamp()),
+            "decision_open_ts": str(self._get_current_timestamp()),
             "assets": list(current_prices.keys()),
             "num_assets": len(current_prices),
             # Action stats

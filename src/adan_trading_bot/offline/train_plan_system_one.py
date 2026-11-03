@@ -203,6 +203,7 @@ def main():
     ap.add_argument('--require-cuda', action='store_true'); ap.add_argument('--amp', action='store_true')
     ap.add_argument('--early-stopping-evals',type=int,default=0,help='Zero disables; consecutive unimproved VAL evaluations')
     ap.add_argument('--flat',action='store_true',help='Control arm: flat attention pooling instead of the FiLM 4h->1h->5m cascade')
+    ap.add_argument('--control-v2',action='store_true',help='Diagnostic control arm: pre-residual v2 cascade (z5m FiLM-modulated in cascade_proj). Checkpoint is NOT live-admissible (perception_version film_cascade_v2_film_mod_legacy).')
     args = ap.parse_args()
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     if args.require_cuda and device.type != 'cuda': raise SystemExit('CUDA required but unavailable')
@@ -231,7 +232,9 @@ def main():
     if pd.Timestamp(tr_m['end']) >= pd.Timestamp(va_m['start']): raise ValueError('TRAIN must precede VAL')
     norm = Standardizer(tr_t); tr_t, va_t = norm(tr_t), norm(va_t)
 
-    perception = GroupedRelationalPerception(layout, graph, contract, flat=args.flat).to(device)
+    perception = GroupedRelationalPerception(
+        layout, graph, contract, flat=args.flat,
+        variant='v2_film_legacy' if getattr(args, 'control_v2', False) else 'v3_residual').to(device)
     core = PlanJudgmentCore().to(device)
     params = list(perception.parameters()) + list(core.parameters())
     opt = torch.optim.AdamW(params, lr=args.lr, weight_decay=args.weight_decay)

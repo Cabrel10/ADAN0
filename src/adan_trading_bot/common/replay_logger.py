@@ -100,7 +100,8 @@ class ReplayLogger:
         context_metrics: Dict[str, Any],
         performance_metrics: Optional[Dict[str, Any]] = None,
         additional_info: Optional[Dict[str, Any]] = None,
-        flush: bool = False
+        flush: bool = False,
+        market_timestamp: Optional[str] = None
     ) -> None:
         """
         Enregistre une décision du DBE avec des métriques avancées.
@@ -112,10 +113,13 @@ class ReplayLogger:
             performance_metrics: Métriques de performance (ex: PnL, drawdown, etc.)
             additional_info: Informations supplémentaires optionnelles
             flush: Force l'écriture immédiate sur disque
+            market_timestamp: Timestamp marché réel de la bougie
         """
+        market_ts = market_timestamp or context_metrics.get("market_timestamp") or context_metrics.get("timestamp")
         log_entry = {
             "type": "decision",
             "timestamp": datetime.now(timezone.utc).isoformat() + 'Z',  # UTC avec Z pour le fuseau
+            "market_timestamp": str(market_ts) if market_ts else None,
             "step": step_index,
             "modulation": self._serialize(modulation_dict),
             "context": self._serialize(context_metrics),

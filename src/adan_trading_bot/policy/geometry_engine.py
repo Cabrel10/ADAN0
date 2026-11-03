@@ -53,6 +53,18 @@ TP_GRID_R = (1.5, 2.5, 3.5)
 TP_BASELINE_STATUS = "BASELINE_ONLY_TP_MAX_UNRESOLVED"
 TP_RESEARCH_STATUS = "FROZEN_RESEARCH_TP_GRID_1.5_2.5_3.5"
 
+# Research envelope (scan_tppct_v1): TP expressed in PRICE percent, R is DERIVED
+# from the SL (tp_r = tp_pct / sl_pct), so the SL becomes the degree of freedom.
+# Anything outside the frozen pct grid is rejected, never invented. A derived R
+# multiple is only admissible inside a sane band: below 0.5R the target sits
+# inside the noise floor of a 5-minute bar; above 6.0R the price envelope
+# (<= ~30% at SL_MAX 5%) leaves the SPOT envelope the account contract allows.
+TP_PCT_GRID = (0.010, 0.015, 0.020, 0.025, 0.030)
+TP_R_DERIVED_MIN = 0.5
+TP_R_DERIVED_MAX = 6.0
+TP_R_DERIVED_LIMITS = (TP_R_DERIVED_MIN, TP_R_DERIVED_MAX)
+TP_PCT_STATUS = "FROZEN_RESEARCH_PRICE_TP_GRID_1.0-3.0"
+
 
 def tp_status_for(tp_r: float) -> str:
     return TP_BASELINE_STATUS if tp_r == TP_MIN_R else TP_RESEARCH_STATUS
@@ -75,15 +87,28 @@ class PlanCandidate:
     sl_max_bound: Optional[float] = None
     tp_status: str = TP_BASELINE_STATUS
     market: str = "SPOT"
+    tp_spec: str = "R_MULTIPLE"        # 'R_MULTIPLE' (canon) | 'PRICE_PCT' (derivedResearch)
+    tp_pct: Optional[float] = None     # TP in price fraction when tp_spec == 'PRICE_PCT'
 
     def admissible(self, market_contract=None):
         market = market_contract or load_market_contract()
-        return (self.market == market.market and self.direction in market.entry_directions and self.horizon > 0
-                and self.atr_observation is not None and self.atr_observation.available
-                and self.sl_min_bound is not None and self.sl_max_bound is not None
-                and math.isfinite(self.sl_pct) and math.isfinite(self.tp_r)
-                and self.sl_min_bound <= self.sl_pct <= self.sl_max_bound
-                and self.tp_r in TP_GRID_R)
+        ok = (self.market == market.market and self.direction in market.entry_directions and self.horizon > 0
+              and self.atr_observation is not None and self.atr_observation.available
+              and self.sl_min_bound is not None and self.sl_max_bound is not None
+              and math.isfinite(self.sl_pct) and math.isfinite(self.tp_r)
+              and self.sl_min_bound <= self.sl_pct <= self.sl_max_bound)
+        if not ok:
+            return False
+        # The canonical R-multiple gate is UNCHANGED for tp_spec == 'R_MULTIPLE'
+        # (live plan selection and old datasets keep their frozen grid). The
+        # price-pct research envelope derives tp_r = tp_pct / sl_pct with BOTH
+        # gates frozen: the tp_pct must belong to the declared grid AND the
+        # derived multiple must live in the sane band, else the plan is rejected.
+        if self.tp_spec == "PRICE_PCT":
+            return (self.tp_pct is not None and self.tp_pct in TP_PCT_GRID
+                    and TP_R_DERIVED_LIMITS[0] <= self.tp_r <= TP_R_DERIVED_LIMITS[1]
+                    and math.isclose(self.tp_r, self.tp_pct / self.sl_pct, rel_tol=1e-9))
+        return self.tp_r in TP_GRID_R
 
 
 @dataclass(frozen=True)
@@ -225,20 +250,35 @@ def compute_sl_bounds(atr_1h_pct: float, *, extended_sl_grid: bool = False) -> T
 def generate_candidate_grid(snapshot, direction: str, *, availability_contract,
                             horizon: int = 288, market_contract=None,
                             extended_sl_grid: bool = False,
-                            tp_grid: Tuple[float, ...] = (TP_MIN_R,)) -> List[PlanCandidate]:
+                            tp_grid: Tuple[float, ...] = (TP_MIN_R,),
+                            tp_pct_grid: Optional[Tuple[float, ...]] = None) -> List[PlanCandidate]:
     """Provenance-bearing SL/TP candidates.
 
-    Default stays the single 3.5R baseline. Research callers may pass a subset of
-    the frozen TP_GRID_R; anything outside that grid is rejected, never invented.
+    Two mutually exclusive frozen generation modes (never both):
+      - R_MULTIPLE (default/canon): tp_grid subset of {1.5, 2.5, 3.5} R.
+      - PRICE_PCT (research envelope scan_tppct_v1): tp_pct_grid subset of
+        {1.0, 1.5, 2.0, 2.5, 3.0} % of entry price; tp_r DERIVED per-SL as
+        tp_pct / sl_pct, kept only within a sane R band. The SL therefore
+        becomes the actual degree of freedom, exactly the research question.
+    Anything outside the frozen grids is rejected, never invented.
     """
     from adan_trading_bot.policy.market_contract import load_market_contract
     market = market_contract or load_market_contract()
     market.require_direction(direction)          # SHORT under SPOT raises, never silently dropped
     if horizon <= 0:
         return []
-    if (not tp_grid or len(set(tp_grid)) != len(tp_grid)
-            or any(tp not in TP_GRID_R for tp in tp_grid)):
-        raise ValueError(f"TP grid must be a unique subset of frozen {TP_GRID_R}")
+    if tp_pct_grid is not None:
+        if tp_grid not in (None, (TP_MIN_R,)):
+            raise ValueError("tp_grid and tp_pct_grid are mutually exclusive generation modes")
+        if (not tp_pct_grid or len(set(tp_pct_grid)) != len(tp_pct_grid)
+                or any(p not in TP_PCT_GRID for p in tp_pct_grid)):
+            raise ValueError(f"TP pct grid must be a unique subset of frozen {TP_PCT_GRID}")
+        tp_pcts = sorted(tp_pct_grid)
+    else:
+        if (not tp_grid or len(set(tp_grid)) != len(tp_grid)
+                or any(tp not in TP_GRID_R for tp in tp_grid)):
+            raise ValueError(f"TP grid must be a unique subset of frozen {TP_GRID_R}")
+        tp_pcts = None
     try:
         fraction = _atr_pct_from_snapshot(snapshot, availability_contract)
         sl_min, sl_max = compute_sl_bounds(fraction, extended_sl_grid=extended_sl_grid)
@@ -251,6 +291,24 @@ def generate_candidate_grid(snapshot, direction: str, *, availability_contract,
     grid_points = (0.012, 0.015, 0.018, 0.020, 0.025, 0.030, 0.040, 0.050) if extended_sl_grid else (0.012, 0.015, 0.018, 0.020, 0.025, 0.030)
     sls = sorted(set([sl_min, sl_max] + [s for s in grid_points
                                      if sl_min <= s <= sl_max]))
+    if tp_pcts is not None:
+        # PRICE_PCT mode: fixed TP in price, derived R per SL; R band applied
+        # BEFORE candidate creation (absurd geometry is rejected, never relayed).
+        candidates = []
+        for tp_p in tp_pcts:
+            for sl in sls:
+                derived_r = tp_p / sl
+                if not (TP_R_DERIVED_LIMITS[0] <= derived_r <= TP_R_DERIVED_LIMITS[1]):
+                    continue
+                candidates.append(PlanCandidate(direction, sl, derived_r, horizon=horizon, market=market.market,
+                                                portfolio_state=snapshot.portfolio.copy(),
+                                                atr_observation=snapshot.atr_1h,
+                                                sl_min_bound=sl_min, sl_max_bound=sl_max,
+                                                tp_status=TP_PCT_STATUS,
+                                                tp_spec="PRICE_PCT", tp_pct=tp_p))
+        if not all(plan.admissible(market) for plan in candidates):
+            raise ValueError("Generated inadmissible candidate")
+        return candidates
     plans = [PlanCandidate(direction, sl, tp, horizon=horizon, market=market.market,
                            portfolio_state=snapshot.portfolio.copy(),
                            atr_observation=snapshot.atr_1h,

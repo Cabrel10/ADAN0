@@ -24,7 +24,8 @@ export default function QuantResearchCockpit() {
   const [selection, setSelection] = useState<any>(null);
   const [dataAudit, setDataAudit] = useState<any>(null);
   const [mtfState, setMtfState] = useState<any>(null);
-  const [mtfSplit, setMtfSplit] = useState<"val" | "train">("val");
+  const [mtfSplit, setMtfSplit] = useState<"val" | "train" | "val_tppct" | "train_tppct">("val");
+  const [planTf, setPlanTf] = useState<"5m" | "1h" | "4h">("5m");
   const [mtfIdx, setMtfIdx] = useState<number>(250);
   const [tradeIndex, setTradeIndex] = useState<any>(null);
   const [planWindow, setPlanWindow] = useState<any>(null);
@@ -73,6 +74,9 @@ export default function QuantResearchCockpit() {
   const bm = overview?.challenger_benchmark || selection?.challenger_benchmark;
   const challengers: any[] = bm?.challengers || [];
   const activeProcs: any[] = overview?.active_processes || [];
+  const reallyRunning = activeProcs.filter((p: any) => p.actively_executing);
+  const runningCount = overview?.running_training_count ?? reallyRunning.length;
+  const pausedCount = overview?.paused_process_count ?? 0;
   const liveRuns: any[] = overview?.live_long_runs || [];
   const masking: any[] =
     (overview?.masking_test_long5000?.length ? overview.masking_test_long5000 : overview?.masking_test) || [];
@@ -167,8 +171,8 @@ export default function QuantResearchCockpit() {
         </div>
         <div className="flex items-center gap-2 text-[11px]">
           <Badge tone="ok">TEST SCELÉ (non lu)</Badge>
-          <Badge tone={activeProcs.length > 0 ? "info" : "default"}>
-            {activeProcs.length} process actif(s)
+          <Badge tone={runningCount > 0 ? "info" : pausedCount > 0 ? "warn" : "default"}>
+            {runningCount > 0 ? `${runningCount} en cours` : pausedCount > 0 ? `${pausedCount} en pause` : "IDLE"} ({activeProcs.length} détecté{activeProcs.length !== 1 ? "s" : ""})
           </Badge>
         </div>
       </div>
@@ -185,35 +189,42 @@ export default function QuantResearchCockpit() {
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
             <Stat
               label="Commit Git Actif"
-              value={bm?.git_commit?.slice(0, 7) || overview?.auto_state?.result?.git_commit_start || "5f6b3c3"}
+              value={bm?.git_commit?.slice(0, 7) || overview?.auto_state?.result?.git_commit_start?.slice(0, 7) || "—"}
               sub="Branche genspark_ai_developer"
               tone="info"
             />
             <Stat
               label="Features Vérifiées"
-              value={`${overview?.auto_state?.result?.layout_verification?.layout_names_count ?? 369}`}
+              value={overview?.auto_state?.result?.layout_verification?.layout_names_count != null
+                ? String(overview.auto_state.result.layout_verification.layout_names_count)
+                : "—"}
               sub="68 bar5m · 245 seq5m · 27 c1h · 29 c4h"
-              tone="up"
+              tone={overview?.auto_state?.result?.layout_verification?.layout_names_count != null ? "up" : "warn"}
             />
             <Stat
               label="Tests Unitaires & Contrats"
-              value={`${overview?.auto_state?.result?.tests_passed ?? 37} PASS`}
-              sub="0 échec · timing & causalité prouvés"
-              tone="up"
+              value={overview?.auto_state?.result?.tests_passed != null
+                ? `${overview.auto_state.result.tests_passed} PASS`
+                : "—"}
+              sub={overview?.auto_state?.result?.tests_passed != null
+                ? "0 échec · timing & causalité prouvés"
+                : "API indisponible"}
+              tone={overview?.auto_state?.result?.tests_passed != null ? "up" : "warn"}
             />
             <Stat
               label="NLL Outcome (Cascade @5000)"
               value={(() => {
                 const nc = overview?.nll_homogenized_comparison?.cascade_5000;
-                return nc?.calibrated_nll_outcome?.toFixed(4) ?? "0.4784";
+                return nc?.calibrated_nll_outcome != null ? nc.calibrated_nll_outcome.toFixed(4) : "—";
               })()}
               sub={(() => {
                 const nc = overview?.nll_homogenized_comparison?.cascade_5000;
-                return `calibré (T=${nc?.temperature_outcome ?? 0.9182}, best@3000) · brut pas 5000 = ${
-                  nc?.raw_nll_outcome_step5000?.toFixed(4) ?? "0.4843"
-                } · 50k VAL (cf. nll_homogenized_comparison)`;
+                if (!nc) return "API indisponible / données non chargées";
+                return `calibré (T=${nc?.temperature_outcome ?? "—"}, best@3000) · brut pas 5000 = ${
+                  nc?.raw_nll_outcome_step5000 != null ? nc.raw_nll_outcome_step5000.toFixed(4) : "—"
+                } · 50k VAL`;
               })()}
-              tone="up"
+              tone={overview?.nll_homogenized_comparison?.cascade_5000?.calibrated_nll_outcome != null ? "up" : "warn"}
             />
             <Stat
               label="Verdict Économique (0.5% RT)"
@@ -228,8 +239,8 @@ export default function QuantResearchCockpit() {
             <Panel
               title="A · Processus d'entraînement et de benchmark en cours"
               right={
-                <Badge tone={activeProcs.length > 0 ? "ok" : "default"}>
-                  {activeProcs.length > 0 ? "RUNNING" : "IDLE"}
+                <Badge tone={runningCount > 0 ? "ok" : pausedCount > 0 ? "warn" : "default"}>
+                  {runningCount > 0 ? "RUNNING" : pausedCount > 0 ? "PAUSED" : "IDLE"}
                 </Badge>
               }
             >
@@ -247,6 +258,9 @@ export default function QuantResearchCockpit() {
                       <div className="flex justify-between items-center">
                         <span className="font-mono font-semibold text-info">
                           PID {p.pid}
+                        </span>
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded ${p.actively_executing ? "bg-green-900/40 text-green-300" : "bg-yellow-900/40 text-yellow-300"}`}>
+                          {p.state_label || p.os_status || "?"}
                         </span>
                         <span className="text-muted">
                           Écoulé: {Math.floor(p.elapsed_sec / 60)}m {p.elapsed_sec % 60}s · RAM {p.memory_percent}%
@@ -833,7 +847,7 @@ export default function QuantResearchCockpit() {
           <div className="flex flex-wrap items-center justify-between gap-4 bg-panel border border-edge rounded-lg p-3 text-xs">
             <div className="flex items-center gap-3">
               <span className="text-muted">Split :</span>
-              {(["val", "train"] as const).map((sp) => (
+              {(["val", "val_tppct", "train", "train_tppct"] as const).map((sp) => (
                 <button
                   key={sp}
                   onClick={() => {
@@ -843,8 +857,13 @@ export default function QuantResearchCockpit() {
                   className={`px-3 py-1 rounded border uppercase font-mono ${
                     mtfSplit === sp ? "border-accent bg-accent/20 text-zinc-100" : "border-edge text-muted"
                   }`}
+                  title={
+                    sp.endsWith("tppct")
+                      ? "Canon scan envel. TP-prix 1–3 % (tp_pct, R dérivé du SL)"
+                      : "Canon R_MULTIPLE (tp_r 1.5/2.5/3.5, horizons 144/288)"
+                  }
                 >
-                  {sp}
+                  {sp.replace("_tppct", "·SCAN")}
                 </button>
               ))}
               <span className="text-muted ml-2">Index d'état (0 .. {(mtfState?.total_states ?? 1) - 1}) :</span>
@@ -902,41 +921,81 @@ export default function QuantResearchCockpit() {
             <>
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                 <Panel
-                  title="D · Bougies 5m réelles + Entrée / Sortie / SL / TP / MFE / MAE (plan sélectionné)"
+                  title="D · Bougies réelles + Entrée / Sortie / SL / TP / MFE / MAE (plan sélectionné)"
                   className="lg:col-span-2"
                   right={
-                    planWindow ? (
-                      <Badge tone={planWindow.window_complete ? "ok" : "warn"}>
-                        {planWindow.window_complete ? "Fenêtre complète" : "Fenêtre incomplète"}
-                      </Badge>
-                    ) : undefined
+                    <div className="flex items-center gap-2">
+                      {(["5m", "1h", "4h"] as const).map((tf) => (
+                        <button
+                          key={tf}
+                          onClick={() => setPlanTf(tf)}
+                          className={`px-2.5 py-1 rounded border font-mono text-[11px] ${
+                            planTf === tf ? "border-accent bg-accent/20 text-zinc-100" : "border-edge text-muted"
+                          }`}
+                          title={
+                            tf === "5m"
+                              ? "36 bougies 5m causales + chemin du plan"
+                              : tf === "1h"
+                              ? "10 bougies 1h fermées + barre en formation + chemin du plan"
+                              : "6 bougies 4h fermées + barre en formation + chemin du plan"
+                          }
+                        >
+                          {tf}
+                        </button>
+                      ))}
+                      {planWindow ? (
+                        <Badge tone={
+                          planTf === "5m"
+                            ? (planWindow.window_complete ? "ok" : "warn")
+                            : (planWindow.tf_charts?.[planTf]?.window_complete ? "ok" : "warn")
+                        }>
+                          {planTf === "5m"
+                            ? (planWindow.window_complete ? "Fenêtre complète" : "Fenêtre incomplète")
+                            : (planWindow.tf_charts?.[planTf]?.window_complete ? "Fenêtre complète" : "Fenêtre incomplète")}
+                        </Badge>
+                      ) : undefined}
+                    </div>
                   }
                 >
-                  {planWindow?.candles?.length ? (
-                    <PlanChart
-                      candles={planWindow.candles}
-                      markers={planWindow.markers || []}
-                      priceLines={[
-                        ...(planWindow.price_lines || []),
-                        ...(mtfState.context_1h
-                          ? [
-                              { price: mtfState.context_1h.prev_high, color: "#3B82F6", title: "1h H-1" },
-                              { price: mtfState.context_1h.prev_low, color: "#3B82F6", title: "1h L-1" },
-                            ]
-                          : []),
-                        ...(mtfState.context_4h
-                          ? [
-                              { price: mtfState.context_4h.prev_high, color: "#8B5CF6", title: "4h H-1" },
-                              { price: mtfState.context_4h.prev_low, color: "#8B5CF6", title: "4h L-1" },
-                            ]
-                          : []),
-                      ]}
-                      decisionTime={Math.floor(Date.parse(planWindow.decision_open_ts) / 1000)}
-                      height={430}
-                    />
-                  ) : (
-                    <div className="text-xs text-muted py-8">Chargement de la fenêtre…</div>
-                  )}
+                  {(() => {
+                    const tfChart = planTf === "5m" ? null : planWindow?.tf_charts?.[planTf];
+                    const tfCandles = tfChart?.candles || [];
+                    const useTf = planTf !== "5m" && tfCandles.length > 0;
+                    if (planTf !== "5m" && !tfCandles.length && planWindow) {
+                      return (
+                        <div className="text-xs text-muted py-8">
+                          INDISPONIBLE — fenêtre {planTf} absente pour cet état
+                          {tfChart?.reason ? ` (${String(tfChart.reason).slice(0, 80)})` : ""}
+                        </div>
+                      );
+                    }
+                    if (!planWindow?.candles?.length && !useTf) {
+                      return <div className="text-xs text-muted py-8">Chargement de la fenêtre…</div>;
+                    }
+                    return (
+                      <PlanChart
+                        candles={useTf ? tfCandles : planWindow.candles}
+                        markers={useTf ? tfChart?.markers || [] : planWindow.markers || []}
+                        priceLines={[
+                          ...(planWindow.price_lines || []),
+                          ...(mtfState.context_1h
+                            ? [
+                                { price: mtfState.context_1h.prev_high, color: "#3B82F6", title: "1h H-1" },
+                                { price: mtfState.context_1h.prev_low, color: "#3B82F6", title: "1h L-1" },
+                              ]
+                            : []),
+                          ...(mtfState.context_4h
+                            ? [
+                                { price: mtfState.context_4h.prev_high, color: "#8B5CF6", title: "4h H-1" },
+                                { price: mtfState.context_4h.prev_low, color: "#8B5CF6", title: "4h L-1" },
+                              ]
+                            : []),
+                        ]}
+                        decisionTime={Math.floor(Date.parse(planWindow.decision_open_ts) / 1000)}
+                        height={430}
+                      />
+                    );
+                  })()}
                   <div className="flex flex-wrap gap-3 text-[10px] mt-2 font-mono">
                     <span className="text-info">■ ENTRY</span>
                     <span className="text-up">● EXIT TP</span>
@@ -1077,27 +1136,31 @@ export default function QuantResearchCockpit() {
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <Stat
               label="Oracle Divergences TRAIN"
-              value={String(dataAudit?.leakage_audit?.train_oracle_divergences ?? 0)}
-              sub="1 000 états recalculés depuis OHLCV brut"
-              tone="up"
+              value={dataAudit?.leakage_audit?.train_oracle_divergences != null ? String(dataAudit.leakage_audit.train_oracle_divergences) : "—"}
+              sub={dataAudit?.leakage_audit?.train_oracle_divergences != null ? "1 000 états recalculés depuis OHLCV brut" : "API indisponible"}
+              tone={dataAudit?.leakage_audit?.train_oracle_divergences != null ? "up" : "warn"}
             />
             <Stat
               label="Oracle Divergences VAL"
-              value={String(dataAudit?.leakage_audit?.val_oracle_divergences ?? 0)}
-              sub="1 000 états recalculés depuis OHLCV brut"
-              tone="up"
+              value={dataAudit?.leakage_audit?.val_oracle_divergences != null ? String(dataAudit.leakage_audit.val_oracle_divergences) : "—"}
+              sub={dataAudit?.leakage_audit?.val_oracle_divergences != null ? "1 000 états recalculés depuis OHLCV brut" : "API indisponible"}
+              tone={dataAudit?.leakage_audit?.val_oracle_divergences != null ? "up" : "warn"}
             />
             <Stat
               label="Violations de Contrat"
-              value={`${(dataAudit?.leakage_audit?.train_contract_violations ?? 0) + (dataAudit?.leakage_audit?.val_contract_violations ?? 0)}`}
-              sub="18 invariants vérifiés par split"
-              tone="up"
+              value={dataAudit?.leakage_audit?.train_contract_violations != null && dataAudit?.leakage_audit?.val_contract_violations != null
+                ? `${dataAudit.leakage_audit.train_contract_violations + dataAudit.leakage_audit.val_contract_violations}`
+                : "—"}
+              sub={dataAudit?.leakage_audit?.train_contract_violations != null ? "18 invariants vérifiés par split" : "API indisponible"}
+              tone={dataAudit?.leakage_audit?.train_contract_violations != null ? "up" : "warn"}
             />
             <Stat
               label="Purge Inter-Segments / Splits"
-              value={`${dataAudit?.leakage_audit?.purged_tail_bars_per_segment ?? 289} barres`}
+              value={dataAudit?.leakage_audit?.purged_tail_bars_per_segment != null
+                ? `${dataAudit.leakage_audit.purged_tail_bars_per_segment} barres`
+                : "—"}
               sub="TRAIN max label ≤ 2021-12-31 23:35 < VAL 2022"
-              tone="up"
+              tone={dataAudit?.leakage_audit?.purged_tail_bars_per_segment != null ? "up" : "warn"}
             />
           </div>
 
@@ -1129,7 +1192,7 @@ export default function QuantResearchCockpit() {
                     <div>states_sha256: <code>{man.states_sha256?.slice(0, 32)}…</code></div>
                     <div>plans_sha256: <code>{man.plans_sha256?.slice(0, 32)}…</code></div>
                     <div>registry_sha256: <code>{man.registry_sha256?.slice(0, 32)}…</code></div>
-                    <div>Oracle max error NET_RETURN: <code>{ora?.max_absolute_error?.NET_RETURN ?? 0}</code></div>
+                    <div>Oracle max error NET_RETURN: <code>{ora?.max_absolute_error?.NET_RETURN ?? "—"}</code></div>
                   </div>
                 </Panel>
               );
