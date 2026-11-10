@@ -216,11 +216,15 @@ def main() -> int:
                 dd = info.get("drawdown")
                 if isinstance(dd, (int, float)) and np.isfinite(dd):
                     self.dd_max = max(self.dd_max, float(dd))
-            for (er, _ln, _t) in list(self.model.ep_info_buffer)[-64:]:
-                if er is not None:
-                    self.ep_rewards.append(float(er))
-                if _ln:
-                    self.ep_lens.append(float(_ln))
+            for entry in list(self.model.ep_info_buffer)[-64:]:
+                try:
+                    er, _ln, _t = entry
+                    if isinstance(er, (int, float)):
+                        self.ep_rewards.append(float(er))
+                    if isinstance(_ln, (int, float)):
+                        self.ep_lens.append(float(_ln))
+                except (ValueError, TypeError):
+                    continue  # jamais l'en-tête CSV ; entries numériques seules
             new_obs = self.locals.get("new_obs")
             if new_obs is not None and self.num_timesteps % 20 == 0:
                 import torch as th
