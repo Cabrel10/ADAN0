@@ -10929,3 +10929,59 @@ paper en marche ; aucune clé/ordre réel.
    validée).
 
 Commits : b8b8ca7, cc17982, 142e088 (détails scripts dans dev.md).
+
+---
+
+## 2026-11-10 (suite) — Instruction n°3 : STOP run mort, sizing contractuel, relance
+
+### Fait
+1. Run ppo500k_s1729 STOP signalé SIGTERM à **step 260 000** (exit 143) ;
+   archive intégrale `runs/ppo500k_s1729_ABORTED_holdlock_20261110T212220Z/`
+   (metrics_eval.jsonl 52 évals, 5 ckpts 50k–250k, ABORT_REASON.txt, log
+   complet). Constat : argmax HOLD 100 % (1 500/1 500 probe ckpt 200k),
+   equity 14,31 $ figée depuis step ~10 000, 0 ENTER après la phase A,
+   jamâis 25 $ (crête 20,375 $). Aucun octet supprimé.
+2. **Cause racine trouvée dans le code** (pas dans le réseau ni les données) :
+   - `multi_asset_chunked_env._execute_trades` : `risk_per_trade_pct` lu du
+     palier mais JAMAIS utilisé — notional = capital × exposition linéaire
+     HMM (+ plancher 11 $ forcé) → scolarité pleine 3–5 %/trade au lieu de
+     R=4 % max.
+   - Bug latent `available_cash_for_sizing` (NameError avalé → fallback
+     midpoint du palier = « 70 ~80 % invariable »).
+   - Borne basse d'exposition appliquée FORCÉE (`portfolio_manager`
+     "range applied"). Contrat : indicative, jamais forcée.
+   - DBE renvoyait une exposition fractionnaire sans formule R/d.
+3. Correctifs (aucun nouveau fichier source, tous dans fichiers existants) :
+   - `policy/risk_engine.py` : fonction PURE `size_tier_position(equity,
+     tier, sl_pct)` — N = min(R/d, plafond×equity), risque réel = N×d ≤ R,
+     borne basse indicative, refus motivés. Validée sur les 2 exemples
+     patrone : 20,5 $/SL 2 % → N=18,45 $ (plafond) ; /SL 5 % → N=16,40 $
+     (0,82 $ = 4 % exactement).
+   - `multi_asset_chunked_env.py` : `_execute_trades` appelle la fonction
+     pure AVANT d'ouvrir (après décodage du SL du trade) ; Write C14 RNG
+     inactif en mode contractuel ; rejets journalisés
+     (`[RISK_SIZING_REJECT] cause=capital_below_floor/invalid_sl/min_notional`)
+     ; `[RISK_SIZING]` log par éval ; NameError FIX.
+   - `dynamic_behavior_engine.py` : opt-in `worker_config["capital_tiers"]`,
+     sizing via fonction pure, `sizing_mode` retourné, fail-safe 0.0 sur
+     exception (plus de 0.1 silencieux).
+   - `portfolio_manager.py` : mode risk_based → borne basse NON forcée.
+   - `run_ppo_train.py` : `--ent-coef 0.01` (défaut) ;
+     `--capital-tiers-sizing` (OFF par défaut → S1–S16 bit-exact) ; sonde
+     ARGMAX (même intention > 10 000 pas consécutifs → RUN ARRÊTÉ
+     explicitement) ; PORTE 20k (ENTER>0, argmax < 99,5 %, equity mobile,
+     dd < 30 %) ; métriques `argmax_pct`.
+4. Preuve opt-in actif end-to-end : smoke log contient des milliers de
+   lignes `[RISK_UPDATE] ... risk-based sizing (borne basse indicative non
+   forcée)` (3545), zéro `range applied`.
+5. Tests : `tests/test_micro_capital_risk.py` **9 passed** (3 existants +
+   6 contractuels S17–S19 palier/heading formule/réf/borne-basse).
+
+### Portes en cours
+- Smoke 5k portes (capital_tiers ON, ent_coef 0.01) — en fond.
+
+### Suivant
+1. Si smoke VERT → relance 500k répertoire NOUVEAU `models/ppo500k_s1729_v2/`,
+   portesOwnerIdR3 : STOP(ARGMAX_LOCK) ; porte 20k automatique.
+2. reload processus neuf ; report_500000.json ; alerte géométrique TP_FIRST
+   (plan 5) ; éval VAL ; puis harnais paper (instruction n°2, retard consigné).

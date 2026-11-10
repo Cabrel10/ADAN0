@@ -74,6 +74,11 @@ def build_env(s1_scores_path):
         "timeframes": ["5m", "1h", "4h"], "assets": ["BTCUSDT"],
         "quiet": True, "env_seed": 1729,
         "s1_scores_path": s1_scores_path or "",
+        # OPT-IN sizing contractuel (barème 5 paliers, ENGAGÉ≠RISQUÉ) :
+        # False → mode OFF bit-exact (S1–S16) ; True → N=min(R/d, plafond).
+        # Passé via ADAN_CAPITAL_TIERS_SIZING pour survivre au processus NEUF
+        # du reload-final (preuve greedy dans les mêmes conditions).
+        "capital_tiers": bool(os.environ.get("ADAN_CAPITAL_TIERS_SIZING")),
     })
     data = ChunkedDataLoader(config=cfg, worker_config=wc, worker_id=0).load_chunk(0)
     return MultiAssetChunkedEnv(data=data, config=cfg, worker_config=wc,
@@ -124,6 +129,14 @@ def main() -> int:
     ap.add_argument("--n-steps", type=int, default=500)
     ap.add_argument("--batch-size", type=int, default=125)
     ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--ent-coef", type=float, default=0.01,
+                    help="Coefficient d'entropie PPO (instruction n°3 : 0.01 "
+                         "constant — l'entropie stochastique seule ne prouve "
+                         "rien, c'est l'argmax qui est surveillé)")
+    ap.add_argument("--capital-tiers-sizing", action="store_true",
+                    help="Sizing contractuel capital_tiers (ENGAGÉ≠RISQUÉ, "
+                         "N = min(R/d, plafond×equity)) dans l'env. "
+                         "Sans ce drapeau : comportement OFF bit-exact S1–S16.")
     ap.add_argument("--ckpt-every", type=int, default=50000)
     ap.add_argument("--eval-every", type=int, default=5000)
     ap.add_argument("--s1-scores", default=os.environ.get("S1_SCORES_PATH", ""))
@@ -140,6 +153,8 @@ def main() -> int:
             "(reddition exacte des transitions)")
     if args.batch_size > args.n_steps or args.n_steps % args.batch_size != 0:
         raise SystemExit("--batch-size doit diviser --n-steps")
+    if args.capital_tiers_sizing:
+        os.environ["ADAN_CAPITAL_TIERS_SIZING"] = "1"
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -174,6 +189,19 @@ def main() -> int:
             self.pv_min = self.pv_max = None
             self.dd_max = 0.0
             self.n_wait_heavy = 0
+            # SONDE ARGMAX (instruction n°3) : l'entropie stochastique ne prouve
+            # rien — c'est l'argmax déterministe qui définissait le HOLD-lock.
+            self.argmax_last = None
+            self.argmax_streak = 0
+            self.argmax_hist_win = {0: 0, 1: 0, 2: 0, 3: 0}
+            self.argmax_hist_all = {0: 0, 1: 0, 2: 0, 3: 0}
+            self.argmax_probe_errors = 0
+            self.argmax_probe_err_last = None
+            # Porte 20k : cumuls jamais réinitialisés
+            self.pv_min_all = self.pv_max_all = None
+            self.dd_max_all = 0.0
+            self.enter_filled_seen = 0
+            self.gate20k_checked = False
 
         def snapshot(self, step, env_counts, wall):
             total = max(1, sum(self.action_counts.values()))
@@ -190,6 +218,10 @@ def main() -> int:
                 "trades_total_env": int(env_counts.get("enter_executed", 0)),
                 "pv_min": self.pv_min, "pv_max": self.pv_max,
                 "intra_eval_drawdown": self.dd_max,
+                "argmax_pct": {k: round(100 * v / max(1, sum(self.argmax_hist_win.values())), 2)
+                               for k, v in self.argmax_hist_win.items()},
+                "argmax_probe_errors": int(self.argmax_probe_errors),
+                "argmax_probe_err_last": self.argmax_probe_err_last,
                 "wall_s_total": round(wall, 1),
             }
             return metrics
@@ -199,6 +231,7 @@ def main() -> int:
             self.action_counts = {0: 0, 1: 0, 2: 0, 3: 0}
             self.pv_min = self.pv_max = None
             self.dd_max = 0.0
+            self.argmax_hist_win = {0: 0, 1: 0, 2: 0, 3: 0}
 
         def _on_step(self):
             actions = self.locals.get("actions")
@@ -213,9 +246,15 @@ def main() -> int:
                 if isinstance(pv, (int, float)) and pv > 0:
                     self.pv_min = pv if self.pv_min is None else min(self.pv_min, pv)
                     self.pv_max = pv if self.pv_max is None else max(self.pv_max, pv)
+                    self.pv_min_all = pv if self.pv_min_all is None else min(self.pv_min_all, pv)
+                    self.pv_max_all = pv if self.pv_max_all is None else max(self.pv_max_all, pv)
                 dd = info.get("drawdown")
                 if isinstance(dd, (int, float)) and np.isfinite(dd):
                     self.dd_max = max(self.dd_max, float(dd))
+                    self.dd_max_all = max(self.dd_max_all, float(dd))
+                eto = info.get("executed_trades_opened")
+                if isinstance(eto, (int, float)) and eto > 0:
+                    self.enter_filled_seen = max(self.enter_filled_seen, int(eto))
             for entry in list(self.model.ep_info_buffer)[-64:]:
                 try:
                     er, _ln, _t = entry
@@ -226,13 +265,43 @@ def main() -> int:
                 except (ValueError, TypeError):
                     continue  # jamais l'en-tête CSV ; entries numériques seules
             new_obs = self.locals.get("new_obs")
-            if new_obs is not None and self.num_timesteps % 20 == 0:
+            if new_obs is not None and self.num_timesteps % 50 == 0:
                 import torch as th
                 from stable_baselines3.common.utils import obs_as_tensor
                 with th.no_grad():
                     dist = self.model.policy.get_distribution(
                         obs_as_tensor(new_obs, self.model.device))
                     self.entropy.append(float(dist.entropy().mean().item()))
+                    # SONDE ARGMAX : intention déterministe (argmax), 1 sondage
+                    # tous les 50 pas. Alerte = MÊME intention > 10 000 pas
+                    # consécutifs (200 sondages) → RUN ARRÊTÉ avec erreur
+                    # explicite — couvre HOLD-lock ET WAIT-lock (l'ancienne
+                    # sonde WAIT>99% était aveugle au HOLD).
+                    try:
+                        _am = int(th.argmax(
+                            dist.distribution.distribution.logits
+                            if hasattr(dist.distribution, "distribution")
+                            else dist.distribution.logits,
+                            dim=-1).reshape(-1)[0].item())
+                        self.argmax_hist_win[_am] += 1
+                        self.argmax_hist_all[_am] += 1
+                        if _am == self.argmax_last:
+                            self.argmax_streak += 1
+                        else:
+                            self.argmax_last = _am
+                            self.argmax_streak = 1
+                        if self.argmax_streak >= 200:
+                            raise RuntimeError(
+                                f"ARGMAX_LOCK: intention {self.argmax_last} = "
+                                f"argmax sur {self.argmax_streak * 50} pas "
+                                f"consécutifs — politique effondrée, run "
+                                f"arrêté (instruction n°3, sonde argmax)")
+                    except RuntimeError:
+                        raise
+                    except Exception as _pe:
+                        self.argmax_probe_errors += 1
+                        self.argmax_probe_err_last = (
+                            f"{type(_pe).__name__}: {_pe}"[:200])
             hist = getattr(self.model.logger, "history", {}) or {}
             evl = hist.get("explained_variance") or []
             if evl:
@@ -251,6 +320,40 @@ def main() -> int:
                 print(json.dumps(m), flush=True)
                 if m.get("action_pct", {}).get(0, 0) > 99.0:
                     self.n_wait_heavy += 1
+                # ── PORTE ~20k PAS (instruction n°3) ────────────────────
+                # Une seule porte violée → STOP immédiat + diagnostic.
+                # On ne brûle plus 12 h de CPU sur un run mort.
+                _gate_step = int(self.model.num_timesteps)
+                if _gate_step >= 20000 and not self.gate20k_checked:
+                    self.gate20k_checked = True
+                    _enter_cum = int(m.get("trades_total_env") or 0)
+                    _am_n = sum(self.argmax_hist_all.values())
+                    _am_max = (100.0 * max(self.argmax_hist_all.values()) / _am_n
+                               if _am_n else 0.0)
+                    _pv_mobile = (self.pv_max_all or 0.0) - (self.pv_min_all
+                                 if self.pv_min_all is not None else 1e18) > 1e-6
+                    _fails = []
+                    if _enter_cum == 0 and self.enter_filled_seen == 0:
+                        _fails.append(
+                            f"ENTER exécuté = 0 (router cum={_enter_cum}, "
+                            f"fills info={self.enter_filled_seen})")
+                    if _am_n == 0:
+                        _fails.append("sonde argmax inopérante (0 échantillon)")
+                    elif _am_max > 99.5:
+                        _fails.append(
+                            f"argmax dominant {_am_max:.2f}% > 99.5% "
+                            f"(hist argmax cumulée {self.argmax_hist_all})")
+                    if not _pv_mobile:
+                        _fails.append("equity figée depuis le début")
+                    if self.dd_max_all > 0.30:
+                        _fails.append(f"drawdown {self.dd_max_all:.1%} > 30%")
+                    if _fails:
+                        raise RuntimeError(
+                            f"GATE20K VIOLÉE à step {_gate_step}: " + " | ".join(_fails))
+                    print(f"[GATE20K] PASS step {_gate_step} | enter_cum={_enter_cum} "
+                          f"| argmax_max={_am_max:.2f}% | pv=[{self.pv_min_all}, "
+                          f"{self.pv_max_all}] | dd={self.dd_max_all:.1%}",
+                          flush=True)
                 self.reset()
                 self.next_eval += self.eval_every
             if self.num_timesteps >= self.next_ckpt:
@@ -306,7 +409,15 @@ def main() -> int:
         if model is None:
             model = PPO("MultiInputPolicy", env, seed=args.seed, verbose=0,
                         n_steps=args.n_steps, batch_size=args.batch_size,
-                        learning_rate=args.lr, device="cpu")
+                        learning_rate=args.lr, ent_coef=args.ent_coef,
+                        device="cpu")
+        report["hyperparams"] = {
+            "ent_coef": args.ent_coef,
+            "capital_tiers_sizing": bool(args.capital_tiers_sizing),
+            "lr": args.lr, "n_steps": args.n_steps, "batch_size": args.batch_size,
+            "sizing_formula": "N = min(risk_per_trade_pct*equity/sl_pct, "
+                              "max_position_size_pct*equity) — ENGAGÉ≠RISQUÉ",
+        }
         while model.num_timesteps < args.steps:
             model.learn(total_timesteps=model.num_timesteps + args.n_steps,
                         callback=cb, reset_num_timesteps=False)

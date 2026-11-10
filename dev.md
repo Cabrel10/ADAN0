@@ -1401,3 +1401,34 @@ A: Files → tests → profiling → diagnostics. Kiro fait diagnostic, tu fais 
 ---
 
 **Prêt pour diagnostic avancé ?** Appelle-moi avec un chemin spécifique ou un run à analyser.
+
+---
+
+# 12. Instruction n°3 (10 nov 2026) — STOP run mort, sizing capital_tiers, relance
+
+## Post-mortem run ppo500k_s1729 (STOP à step 260 000, archived `runs/ppo500k_s1729_ABORTED_holdlock_20261110T212220Z/`)
+
+- Chronologie : phase A (0–~5 100) 20,5→14,31 $ (−30,2 %), puis HOLD-lock : argmax HOLD 100 % (1 500/1 500 probe ckpt 200k), equity figée 14,31 $ depuis step ~10 000, 0 ENTER après phase A, jamais 25 $ (crête 20,375 $).
+- Causes racines vérifiées dans le code :
+  1. `multi_asset_chunked_env._execute_trades` : `risk_per_trade_pct` extrait du palier (anc. l.7662) mais JAMAIS utilisé — notional = `max(11$, capital × exposition linéaire HMM)` (par EXPOSITION, pas par RISQUE). SL intraday 4–6 % × ~80 % d'exposition = 3–5 % de perte/trade réels.
+  2. `available_cash_for_sizing` initialisé seulement si signal BUY, utilisé sans condition → NameError avalé par le `except` du bloc LINEAR_EXPO → fallback au midpoint du palier (sizing « 70–80 % invariable »).
+  3. Borne basse d'exposition FORCÉE : `portfolio_manager.update_risk_parameters` re-clampe dans exposure_range ("range applied") + clamp post-try `notional = max(11$, …)`.
+  4. `dynamic_behavior_engine.compute_dynamic_modulation` : exposition fractionnaire sans formule R/d ; chemin d'exception renvoyait `position_size_pct: 0.1` silencieux.
+  5. Runner : pas d'`ent_coef` (SB3 défaut = 0) ; sonde WAIT>99 % aveugle au HOLD-argmax ; aucune porte d'arrêt anticipé.
+
+## Correctifs appliqués (dans les fichiers existants — aucun nouveau fichier source)
+
+| # | Fichier | Correctif |
+|---|---------|-----------|
+| 1 | `worktree/…/environment/multi_asset_chunked_env.py` | Sizing contractuel opt-in : après décodage du SL du trade, `N = min(R/d, plafond×equity)` avec R = risk_per_trade_pct(palier)×equity COURANTE, d = sl_pct du trade ; risque réel = N×d ≤ R toujours ; borne basse indicative JAMAIS forcée ; sizer probabiliste C14 inactif (zéro RNG) ; equity < plancher barème → ENTER refusé + journalisé (`[RISK_SIZING_REJECT] cause=capital_below_floor/invalid_sl/min_notional`) ; log `[RISK_SIZING]` (equity, R, d, N, plafond, risque réel) |
+| 2 | idem | FIX NameError latent : `available_cash_for_sizing` initialisé inconditionnellement |
+| 3 | idem (step) | Propagation `sizing_mode` DBE → risk_params |
+| 4 | `worktree/…/portfolio/portfolio_manager.py` | `update_risk_parameters` : quand sizing_mode risk_based → borne basse du palier non forcée (borne basse indicative), cap maintenu |
+| 5 | `worktree/…/environment/dynamic_behavior_engine.py` | `compute_dynamic_modulation` : opt-in `worker_config["capital_tiers"]` → position_size_pct = min(risk_pct/d, cap) sur equity courante, `sizing_mode` retourné, fail-safe 0.0 (au lieu de 0.1 silencieux) sur exception |
+| 6 | `scripts/training/run_ppo_train.py` | `--ent-coef 0.01` (défaut) ; `--capital-tiers-sizing` (opt-in, OFF par défaut → S1–S16 bit-exact) ; sonde ARGMAX toutes les 50 pas (alerte = même intention > 10 000 pas consécutifs → STOP explicite `ARGMAX_LOCK`) ; PORTE 20k (ENTER exécutés > 0, argmax < 99,5 %, equity mobile, dd < 30 % → sinon STOP + diagnostic) ; métriques `argmax_pct` par éval ; hyperparamètres consignés dans report |
+
+Le barème des 5 paliers (`config.yaml capital_tiers`) est INCHANGÉ : Micro 11–30 $/90 %/1 pos/4 % … Enterprise 1000+/$20 %/5/3 %.
+
+## Suivant
+- [ ] Smoke 5k portes (en cours) → si vert, relance 500k répertoire NOUVEAU.
+- [ ] Tests S17–S19 dédiés sizing contractuel (dans fichiers de tests existants) avant relance.
