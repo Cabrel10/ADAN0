@@ -224,9 +224,12 @@ def main() -> int:
                     dist = self.model.policy.get_distribution(
                         obs_as_tensor(new_obs, self.model.device))
                     self.entropy.append(float(dist.entropy().mean().item()))
-            evl = self.model.logger.get_log("explained_variance")
+            hist = getattr(self.model.logger, "history", {}) or {}
+            evl = hist.get("explained_variance") or []
             if evl:
-                self.ev.append(float(evl[-1][1]))
+                _ev_last = evl[-1]
+                ev_val = _ev_last[1] if isinstance(_ev_last, (tuple, list)) else _ev_last
+                self.ev.append(float(ev_val))
             if self.num_timesteps >= self.next_eval:
                 o = self.model.env
                 while hasattr(o, "env"):  #unwrap VecEnvWrap/Monitor → env réel
