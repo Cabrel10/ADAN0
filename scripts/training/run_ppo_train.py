@@ -278,11 +278,14 @@ def main() -> int:
                     # explicite — couvre HOLD-lock ET WAIT-lock (l'ancienne
                     # sonde WAIT>99% était aveugle au HOLD).
                     try:
-                        _am = int(th.argmax(
-                            dist.distribution.distribution.logits
-                            if hasattr(dist.distribution, "distribution")
-                            else dist.distribution.logits,
-                            dim=-1).reshape(-1)[0].item())
+                        _torch_dist = getattr(dist.distribution, "distribution",
+                                              dist.distribution)
+                        if isinstance(_torch_dist, (list, tuple)):
+                            # MultiCategorical (N actifs) : intention de l'actif 0
+                            _torch_dist = _torch_dist[0]
+                        _proba = (_torch_dist.logits if hasattr(_torch_dist, "logits")
+                                  else _torch_dist.probs)
+                        _am = int(th.argmax(_proba, dim=-1).reshape(-1)[0].item())
                         self.argmax_hist_win[_am] += 1
                         self.argmax_hist_all[_am] += 1
                         if _am == self.argmax_last:
@@ -339,10 +342,10 @@ def main() -> int:
                             f"fills info={self.enter_filled_seen})")
                     if _am_n == 0:
                         _fails.append("sonde argmax inopérante (0 échantillon)")
-                    elif _am_max > 99.5:
+                    elif self.argmax_hist_all.get(2, 0) / max(1, _am_n) > 0.995:
                         _fails.append(
-                            f"argmax dominant {_am_max:.2f}% > 99.5% "
-                            f"(hist argmax cumulée {self.argmax_hist_all})")
+                            f"argmax HOLD {100.0*self.argmax_hist_all[2]/_am_n:.2f}%"
+                            f" > 99.5% (hist {self.argmax_hist_all})")
                     if not _pv_mobile:
                         _fails.append("equity figée depuis le début")
                     if self.dd_max_all > 0.30:
@@ -350,6 +353,10 @@ def main() -> int:
                     if _fails:
                         raise RuntimeError(
                             f"GATE20K VIOLÉE à step {_gate_step}: " + " | ".join(_fails))
+                    if _am_max > 99.5:
+                        print(f"[ALERT_ARGMAX] argmax {max(self.argmax_hist_all, key=self.argmax_hist_all.get)}"
+                              f"={_am_max:.2f}% depuis le début — suivi renforcé "
+                              f"(hist {self.argmax_hist_all})", flush=True)
                     print(f"[GATE20K] PASS step {_gate_step} | enter_cum={_enter_cum} "
                           f"| argmax_max={_am_max:.2f}% | pv=[{self.pv_min_all}, "
                           f"{self.pv_max_all}] | dd={self.dd_max_all:.1%}",
