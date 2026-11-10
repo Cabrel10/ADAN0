@@ -211,7 +211,7 @@ def main() -> int:
                 dd = info.get("drawdown")
                 if isinstance(dd, (int, float)) and np.isfinite(dd):
                     self.dd_max = max(self.dd_max, float(dd))
-            for (er, _ln, _t) in self.model.ep_info_buffer[-64:]:
+            for (er, _ln, _t) in list(self.model.ep_info_buffer)[-64:]:
                 if er is not None:
                     self.ep_rewards.append(float(er))
                 if _ln:
