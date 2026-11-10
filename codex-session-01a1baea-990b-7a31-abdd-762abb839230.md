@@ -10985,3 +10985,12 @@ Commits : b8b8ca7, cc17982, 142e088 (détails scripts dans dev.md).
    portesOwnerIdR3 : STOP(ARGMAX_LOCK) ; porte 20k automatique.
 2. reload processus neuf ; report_500000.json ; alerte géométrique TP_FIRST
    (plan 5) ; éval VAL ; puis harnais paper (instruction n°2, retard consigné).
+
+## 2026-11-11 00:06 UTC — PORTE 20k : STOP automatique (fonctionne comme prescrit)
+- Run 500k v2 stoppé à step 20 000 par la porte : drawdown structurel 42.4 % > 30 %.
+  Artefacts : `models/ppo500k_v2_GATE20K_STOP_20261110T224739Z/`.
+- Les 3 autres portes sont VERTES : 1205 ENTER routés (311+ fills à 5k),
+  argmax HOLD 30 % ≪ 99.5 %, equity mobile. Sonde argmax : 0 erreur sur 4 évals.
+- Dérive ENTER 19.1 % → 3.36 % en 20k pas (mur de frais RT 0.4 %, plan 5).
+- Contradiction de contrat consignée dans dev.md §13 : kill config −40 % +
+  ECONOMIC_RESET vs porte dd 30 % cumulée — décision patron requise avant relance.

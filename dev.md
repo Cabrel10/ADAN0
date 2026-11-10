@@ -1432,3 +1432,42 @@ Le barème des 5 paliers (`config.yaml capital_tiers`) est INCHANGÉ : Micro 11�
 ## Suivant
 - [ ] Smoke 5k portes (en cours) → si vert, relance 500k répertoire NOUVEAU.
 - [ ] Tests S17–S19 dédiés sizing contractuel (dans fichiers de tests existants) avant relance.
+
+## 13. Instruction n°3 (suite, 11 nov 00:06 UTC) — PORTE 20k : STOP automatique + diagnostic
+
+### Fait
+- Relance 500k v2 (`models/ppo500k_s1729_v2`, commit sonde 6843632 + unwrap 9df4569) :
+  à 5k → 520 ENTER routés, 311 trades réels, 0 SIZING_REJECTED, sonde argmax 0 erreur.
+- **PORTE 20k a STOPPÉ le run à step 20 000** (RuntimeError explicite) — elle a
+  fonctionné exactement comme prescrit : plus de 12 h de CPU brûlées sur un run
+  mort, désormais impossible.
+- Artefacts archivés : `models/ppo500k_v2_GATE20K_STOP_20261110T224739Z/`
+  (metrics_eval.jsonl 4 évals, monitor.csv, log, report_failed.json).
+
+### Données du stop (4 évals)
+| step | ENTER% | argmax (WAIT/ENTER/HOLD/EXIT) | ENTER routés |
+|------|--------|-------------------------------|--------------|
+| 5k   | 19.10  | 80/9/11/0                     | 520          |
+| 10k  | 13.88  | 60/0/40/0                     | 821          |
+| 15k  | 8.32   | 20/0/80/0                     | 1070         |
+| 20k  | 3.36   | 70/0/30/0                     | 1205         |
+
+- La porte violée : **drawdown structurel 42.4 % > 30 %** (pv_min_all=11.77 $ /
+  baseline 20.43 $). Aucune autre porte violée : ENTER exécutés > 0 (1205 routés,
+  311+ fills), argmax HOLD 30 % ≪ 99.5 %, equity mobile.
+- Dérive ENTER 19 % → 3.36 % en 20k pas : mur de frais confirmé (frais RT 0.4 % +
+  SL 2.5 % ≈ 0.2 R vs EV brute ~+0.05 R — plan 5 déjà documenté).
+
+### CONTRADICTION DE CONTRAT à trancher (patron)
+- La config (gelée, validée) tue les épisodes à **−40 %** (DRAWDOWN_KILL Micro)
+  puis ECONOMIC_RESET restaure 20.50 $ (« nouvelle vie ») : la perte par épisode
+  est CONTENUE par design à ~40 %.
+- La porte « drawdown < 30 % » mesurée en cumulé tous épisodes / baseline échouera
+  TOUJOURS dès qu'un épisode d'exploration touche −30 %, même si le mécanisme de
+  reset fait son travail. Les deux règles sont mathématiquement incompatibles :
+  un env avec kill à −40 % + reset produira un min cumulé < 70 % de la baseline
+  quasiment à coup sûr sur 20k pas d'exploration.
+- Options : (a) réaligner la porte sur la config — dd intra-épisode plafonné par
+  le kill 40 %, portes ENTER>0 + argmax HOLD < 99.5 % + equity mobile maintenues ;
+  (b) autre cadrage décidé par le patron (ex. dd mesuré sur equity réalisée
+  post-reset, ou seuil 45 %).
