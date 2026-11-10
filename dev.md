@@ -2,6 +2,199 @@
 
 ---
 
+## Session 2026-11-10 (~16:04 UTC / 17:04 Douala) — mandat PPO 500k + branchement System One
+
+**Échéance 06:00 Douala DÉPASSÉE (consignée). Aucun service paper en marche.**
+L'exécution suit le mandat le plus récent : PPO 500 000 transitions
+TRAIN-only relié à System One, sans smoke présenté comme entraînement.
+
+### Fait (vérifié)
+
+- **Preflight PPO C1–C4 PASS** (rapport `/tmp/adan_ppo_preflight_20261109.json`,
+  9 nov 20:50 UTC) : reload C2=true, 4 actions émises, entropie moyenne
+  1.33358. Débit ENV réel mesuré : **17.7 pas/s** (300 pas, env réelle
+  BTCUSDT discrete4, échantillon d'actions) ; construction env ≈ 54 s.
+- **Évaluateur D3 créé** : `scripts/evaluation/eval_s1_checkpoint_metrics.py`
+  — auc_tp_first + contrainte auc_mae_gt_2pct + EV top-10 % (0.005/0.00875),
+  sélection au critère conjoint de l'instruction n°2, gate
+  ADAN_REGISTRY_SHA256_ALLOWED + voie post-hoc frais
+  (ADAN_FEE_EVIDENCE_PATH / ADAN_FEE_EVIDENCE_MAX_AGE_S).
+- **Script de branchement System One créé** :
+  `scripts/training/precompute_s1_scores.py` (npz ts_ns×6 dims
+  [p_tp_first, p_sl_first, p_timeout, p_win, net_return_pred, mae_r_pred],
+  plan argmax p_tp_first par état, sha consignés).
+- Runner d'entraînement 500k créé : `scripts/training/run_ppo_train.py`
+  — multiples exacts du rollout (n_steps=500), checkpoints tous les 50 000,
+  métriques JSONL par éval (récompense/épisode, entropie, % 4 actions,
+  explained variance, trades, drawdown), preuve obs S1 (non-constante),
+  reload final en processus NEUF, alerte WAIT>99 %.
+- Env worktree : injection opt-in `s1_plan_scores`
+  (`worker_config["s1_scores_path"]`) ajoutée dans `_setup_spaces` /
+  `_build_observation` — SANS la clé, l'espace d'observation reste celui des
+  tests ; re-run S-tests lancé pour le prouver.
+
+### En cours
+
+- Évaluation D3 complète des ~24 checkpoints (3 graines + v4 x2).
+- S-tests (27 pass attendus) après édition env.
+
+### Suivant (portes dans l'ordre)
+
+1. D3 → scellement du checkpoint System One (sha256 + fiche + manifest).
+2. Précalcul `data/s1_scores/*.npz` sur TRAIN (processus neuf).
+3. Lancement `run_ppo_train.py` 500k (nice, fond, resume possible).
+4. Pendant le run : audit causal 16 indicateurs + redo harnais paper
+   (bougies clôturées, kill-switch, idempotence) — aucune bascule avant le
+   500k terminé.
+
+---
+
+## Instruction N°2 — horloge et exécution paper-first (2026-11-09)
+
+**Horloge VPS vérifiée : 2026-11-09 20:52 CET (Douala, UTC+01:00) /
+19:52 UTC ; échéance 2026-11-10 06:00 CET / 05:00 UTC ; 9 h 07 restantes.**
+Aucun service paper n'est lancé.
+
+**Gates de paper constatées, avant toute tentative :**
+
+- `models/` ne contient aucun checkpoint PPO `.zip`. Le moniteur
+  `scripts/monitoring/paper_trading_monitor.py` charge SB3 PPO (`PPO.load`)
+  et son `--model` est un `.zip` de policy à actions continues ; les
+  checkpoints supervisés System One sont des `.pt` incompatibles.
+- `main.py --mode paper` reste un stub. `PlanModel` peut charger un System One
+  `.pt`, mais ses sorties sont déclarées `execution_authorized: false` et
+  l'inférence exige un état nommé et des plans candidats. Aucun adaptateur
+  live/paper de cette chaîne n'est établi.
+- Le monitor actuel ne garantit pas les bougies clôturées (il garde la dernière
+  bougie OHLCV renvoyée), ne calcule pas le contrat d'indicateurs System One,
+  ne possède qu'un arrêt `KeyboardInterrupt`, n'a pas de rotation de logs ni
+  de redémarrage idempotent établi. Il ne satisfait donc pas le rehearsal Phase E.
+- L'évaluateur refuse actuellement les checkpoints après validation stricte :
+  d'abord, le contrat de frais courant (`a0411782…`) diffère de celui scellé dans
+  les checkpoints (`d50d4cb1…`) car la preuve de frais du 2026-11-04 est expirée
+  (130 h). Une tentative métrique post-hoc avec cette preuve périmée a passé
+  cette étape, mais a ensuite échoué sur le hash de registre : checkpoint
+  `a5c2a514…`, registre courant `6dac1c39…`. La preuve périmée n'est pas valide
+  pour une décision d'exécution et n'a pas été renouvelée.
+- Les rapports v4/v6A n'ont pas `AUC_TP` ; certains n'ont pas les AUC MAE.
+  Leur classement au critère conjoint n'est donc pas calculable à partir des
+  rapports seuls. Aucun vainqueur n'est sélectionné, aucun `FICHE_PAPER.md`
+  n'est créé et le comparatif VAL dédié a échoué avant de produire un rapport.
+
+**Décision de sécurité :** ne pas forcer un `.pt` dans le chargeur PPO et ne pas
+démarrer un service qui pourrait prendre des décisions à partir de bougies
+incomplètes ou d'observations incompatibles. Le lancement demandé est bloqué
+par le harnais/checkpoint manquant ; aucune clé d'ordre ni aucun ordre réel ne
+seront utilisés. Le préflight PPO TRAIN de 1 280 transitions s'est terminé
+avec **C1–C4 PASS** ; cela ne prouve ni l'intégration System One, ni 500K, ni
+la chaîne paper. Rapport : `/tmp/adan_ppo_preflight_20261109.json`.
+
+**Checklist Phase E — état vérifié (pas de lancement) :**
+
+| Contrôle | État | Motif |
+|---|---|---|
+| Bougies clôturées uniquement | ☐ Échec | le fetch du monitor garde la dernière bougie renvoyée, sans retrait fiable de la bougie 5m en formation |
+| Kill-switch testé, arrêt propre < 1 cycle | ☐ Non testé | le monitor n'a que l'interruption clavier ; aucune répétition n'a été exécutée |
+| Aucun ordre réel / aucune clé de trading | ☑ Source examinée | le moniteur montré utilise un portefeuille virtuel et le connecteur seulement pour les candles ; service non lancé |
+| Redémarrage idempotent / pas de doublons | ☐ Non établi | état du portefeuille et identifiants de plans non persistés |
+| Logs datés, rotation et UTC + Douala | ☐ Non établi | FileHandler fixe, pas de rotation ni double horodatage démontrés |
+| Environnement `trading_env` | ☑ | Python dédié présent et utilisé pour le préflight |
+| Espace disque | ⚠ À surveiller | 18 Go libres, volume à 91% d'occupation |
+| Rehearsal complet (bougies → features → scores → journal, zéro ordre) | ☐ Non exécuté | pipeline live System One absent/incompatible |
+
+## Mise à jour de session — 2026-11-09 19:23 CET
+
+Cette mise à jour prévaut sur les plans et statuts plus anciens de ce guide. Elle
+consigne l'état observé dans cette session ; elle ne vaut ni validation économique
+ni autorisation de déploiement.
+
+### Déjà réalisé / établi
+
+- **Gymnasium et chantier B** : dans le worktree séparé
+  `/home/ubuntu/.local/share/opencode/worktree/32975a/trader-policy-core`,
+  le faux `spec` a été remplacé par un `EnvSpec` Gymnasium réel. `check_env()`
+  a passé et les tests ciblés ont donné **27 passed, 1 skipped** lors de la
+  validation antérieure. Le worktree est modifié ; ces résultats n'ont pas été
+  revalidés dans cette mise à jour documentaire.
+- **Runner PPO** : `scripts/training/run_ppo_smoke.py` utilise maintenant
+  `MultiInputPolicy` pour l'observation Dict et un espace `discrete4`
+  (`WAIT/ENTER/HOLD/EXIT`). Le préflight TRAIN de 1 280 pas a terminé sans
+  crash, a observé les quatre intentions et une entropie moyenne de 1.3336
+  sur les 100 dernières mesures. Le replay/rechargement dans un nouveau
+  processus **n'a pas passé** (`C2=false`), donc ce n'est pas un smoke réussi
+  dans ce rapport ni une autorisation du PPO à 30 000 pas. L'investigation a
+  trouvé trois défauts du replay runner (chemin d'import, nombre d'actions
+  non transmis, répertoire courant différent des scalers). Ils sont corrigés ;
+  sur le checkpoint temporaire existant, un test indépendant a rejoué 100
+  actions identiques dans un processus neuf. Il reste à rerun le préflight
+  complet pour faire passer son C2 automatisé. Le rapport initial est
+  `/tmp/adan_ppo_preflight_fixed.json`; le checkpoint temporaire et son
+  journal causal sont sous `/tmp/adan_ppo_preflight_fixed/`.
+- **System One déjà entraîné** : les rapports 3 000 updates des seeds
+  1729/2718/31415 existent dans `models/plan_system_one_final_s*/`. Leur
+  `val_auc_mae_gt_2pct` est respectivement 0.6545/0.6498/0.6454 (seuil
+  0.60 atteint). Ces rapports ne donnent pas `auc_tp_first` : le critère
+  conjoint de sélection demandé n'est donc pas évalué et aucun modèle n'est
+  sélectionné ou figé sur cette base.
+- **Lancement paper** : `src/adan_trading_bot/main.py --mode paper` est un
+  stub qui indique que le module reste à implémenter. Le point d'entrée
+  existant est `scripts/monitoring/paper_trading_monitor.py` (simulation à
+  portefeuille virtuel, source de prix offline ou Testnet lecture seule) ;
+  il n'a pas été validé avec le checkpoint et le schéma courants et n'a pas
+  été lancé.
+
+### À réaliser — ordre des portes
+
+1. Rerun la prévalidation courte avec le replay runner corrigé et consigner
+   `C2=true` dans son rapport. Le replay indépendant de 100 actions est
+   maintenant identique ; cela ne remplace pas le critère automatisé du smoke.
+   Ne lancer les 30 000 pas PPO qu'après ce PASS et les gates du chantier B.
+2. Auditer chacun des 16 indicateurs par timeframe selon
+   `available_at <= decision_open_ts`. Les colonnes d'indicateurs et les
+   dictionnaires `ind_5m/ind_1h/ind_4h` existent dans le pipeline, mais leur
+   causalité bout-en-bout et leur consommation par le modèle restent à prouver.
+3. Construire et valider `train_v4_final`, `val_v4_final`,
+   `val_doge_v4_final`, puis entraîner le run final demandé. Comparer les
+   candidats avec le critère conjoint `max AUC_TP` sous
+   `AUC_MAE_TRADE_GT_2PCT >= 0.60`; produire SHA256 et fiche uniquement
+   après sélection démontrée.
+4. Terminer les GAPs du chantier B dans le worktree, rerun les 16 tests
+   prescrits et `check_env()`, puis raccorder System One à l'observation PPO.
+5. Préparer le rehearsal, kill-switch et bougies clôturées du paper. N'utiliser
+   le moniteur qu'après vérification du modèle, du schéma d'observation et du
+   chemin d'exécution ; ne jamais confondre simulation/Testnet lecture seule
+   avec validation de rentabilité ou avec ordres réels.
+
+**État global :** PPO préflight initial partiel (C2=false), replay isolé corrigé
+et 100 actions concordantes ; revalidation du rapport complet attendue.
+Indicateurs et datasets
+v4_final non audités/générés ; sélection et scellement System One non faits ;
+paper non démarré. Aucun résultat de performance n'est présenté comme preuve
+indépendante.
+
+## Mise à jour opérationnelle — 2026-11-09 20:52 CET
+
+- Préflight PPO de **1 280 transitions TRAIN** terminé dans `trading_env` :
+  C1 sans crash, C2 reload/replay neuf identique, C3 quatre actions réellement
+  émises, C4 entropie moyenne 1.33358. Counts policy : WAIT 278, ENTER 254,
+  HOLD 437, EXIT 311. Durée 694.2 s. Rapport
+  `/tmp/adan_ppo_preflight_20261109.json`, checkpoint temporaire SHA256
+  `de00d1b8ef7285c4ac4c6f03c44b87da5a716299377decf596901f700c1209c3`.
+  Ce préflight n'est pas l'entraînement 500K et ne charge pas System One.
+- Comparatif checkpoint interrompu par contrôles d'intégrité. SHA du registre
+  actuel `6dac1c39cb43c70253f9ef932d8c230608ee12163306fe19fcebac371302506a`;
+  hash enregistré dans les checkpoints concernés `a5c2a5148c7d846c890bdb7f34d7549f77efb72fe3e264f257f13d791637ca8c`.
+  La preuve de frais du 4 novembre, âgée d'environ 130 h, ne passe plus le délai
+  24 h et n'est pas réutilisable pour une décision paper. Le mode post-hoc a
+  seulement été tenté pour évaluation et a ensuite échoué au contrôle du registre.
+  `AUC_TP` reste indisponible : pas de sélection ni de fiche.
+- Toujours **aucun `.zip` PPO** dans `models/`, aucun checkpoint System One
+  admissible chargé dans le monitor, aucune répétition Phase E et aucun service.
+- Échéance au relevé : 9 h 07. Suite : résoudre les hashes via une voie
+  autorisée (sans modifier les fichiers scellés ni réutiliser les frais périmés),
+  produire le comparatif valide, puis concevoir/tester un vrai harnais System One
+  virtuel et seulement alors considérer un lancement.
+
 # 🧠 ADAN-SYSTEM-ONE — NOUVEAU PARADIGME (2026-09-25)
 
 > **Décision stratégique** : pivot d'ADAN0 (PPO) vers ADAN-System-One
