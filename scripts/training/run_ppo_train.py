@@ -259,7 +259,7 @@ def main() -> int:
         from stable_baselines3 import PPO
         from stable_baselines3.common.monitor import Monitor
 
-        torch.set_num_threads(2)
+        torch.set_num_threads(int(os.environ.get("ADAN_PPO_TORCH_THREADS", "4")))
         base_env = build_env(s1_path)
         env = Monitor(base_env, str(out_dir))
 
