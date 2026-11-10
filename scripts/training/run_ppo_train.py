@@ -313,8 +313,8 @@ def main() -> int:
                 self.ev.append(float(ev_val))
             if self.num_timesteps >= self.next_eval:
                 o = self.model.env
-                while hasattr(o, "env"):  #unwrap VecEnvWrap/Monitor → env réel
-                    o = o.env
+                while hasattr(o, "env") and not hasattr(o, "action_pipeline_counts"):
+                    o = o.env  #unwrap VecEnvWrap/Monitor → env réel avec compteurs
                 counts = getattr(o, "action_pipeline_counts", {}) or {}
                 m = self.snapshot(int(self.model.num_timesteps), counts,
                                   time.time() - t0)
