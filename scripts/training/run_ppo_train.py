@@ -228,21 +228,12 @@ def main() -> int:
             if evl:
                 self.ev.append(float(evl[-1][1]))
             if self.num_timesteps >= self.next_eval:
-                m = self.snapshot(int(self.model.num_timesteps),
-                                  getattr(self.training_env.envs[0] if hasattr(
-                                      self.training_env, "envs") else self.training_env,
-                                          "action_pipeline_counts", {}) if hasattr(
-                                      self.training_env, "envs") else {},
+                o = self.model.env
+                while hasattr(o, "env"):  #unwrap VecEnvWrap/Monitor → env réel
+                    o = o.env
+                counts = getattr(o, "action_pipeline_counts", {}) or {}
+                m = self.snapshot(int(self.model.num_timesteps), counts,
                                   time.time() - t0)
-                # NB: (fallback si VecEnv) — env brut
-                if "trades_total_env" not in m or m["trades_total_env"] == 0:
-                    try:
-                        base = self.model.env.envs[0].env if hasattr(
-                            self.model.env, "envs") else self.model.env
-                        cc = getattr(base, "action_pipeline_counts", {}) or {}
-                        m["trades_total_env"] = int(cc.get("enter_executed", 0))
-                    except Exception:
-                        pass
                 with open(metrics_path, "a") as mf:
                     mf.write(json.dumps(m) + "\n")
                 print(json.dumps(m), flush=True)
