@@ -101,7 +101,7 @@ def main() -> int:
     registry = get_feature_registry()
     contract = FeatureAvailabilityContract(registry)
     layout = build_layout(contract.eligible_names(), contract)
-    saved_names = list(ckpt.get("layout_names") or [])
+    saved_names = list(ck.get("layout_names") or [])
     if saved_names and list(layout.names) != saved_names:
         raise ValueError("Layout divergent du checkpoint : abort")
     graph = load_graph_window()
