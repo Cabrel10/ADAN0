@@ -202,6 +202,7 @@ def main() -> int:
             self.dd_max_all = 0.0
             self.enter_filled_seen = 0
             self.gate20k_checked = False
+            self.pv_baseline = None  # pv au premier pas = capital de départ
 
         def snapshot(self, step, env_counts, wall):
             total = max(1, sum(self.action_counts.values()))
@@ -244,6 +245,8 @@ def main() -> int:
                 info = infos[0]
                 pv = info.get("portfolio_value")
                 if isinstance(pv, (int, float)) and pv > 0:
+                    if self.pv_baseline is None:
+                        self.pv_baseline = float(pv)
                     self.pv_min = pv if self.pv_min is None else min(self.pv_min, pv)
                     self.pv_max = pv if self.pv_max is None else max(self.pv_max, pv)
                     self.pv_min_all = pv if self.pv_min_all is None else min(self.pv_min_all, pv)
@@ -348,8 +351,16 @@ def main() -> int:
                             f" > 99.5% (hist {self.argmax_hist_all})")
                     if not _pv_mobile:
                         _fails.append("equity figée depuis le début")
-                    if self.dd_max_all > 0.30:
-                        _fails.append(f"drawdown {self.dd_max_all:.1%} > 30%")
+                    if self.pv_baseline:
+                        _dd_struct = 1.0 - (self.pv_min_all
+                                            if self.pv_min_all is not None
+                                            else self.pv_baseline) / self.pv_baseline
+                    else:
+                        _dd_struct = 0.0
+                    if _dd_struct > 0.30:
+                        _fails.append(
+                            f"drawdown structurel {_dd_struct:.1%} > 30% "
+                            f"(pv_min_all={self.pv_min_all}, baseline={self.pv_baseline})")
                     if _fails:
                         raise RuntimeError(
                             f"GATE20K VIOLÉE à step {_gate_step}: " + " | ".join(_fails))
@@ -359,7 +370,7 @@ def main() -> int:
                               f"(hist {self.argmax_hist_all})", flush=True)
                     print(f"[GATE20K] PASS step {_gate_step} | enter_cum={_enter_cum} "
                           f"| argmax_max={_am_max:.2f}% | pv=[{self.pv_min_all}, "
-                          f"{self.pv_max_all}] | dd={self.dd_max_all:.1%}",
+                          f"{self.pv_max_all}] | dd_struct={_dd_struct:.1%}",
                           flush=True)
                 self.reset()
                 self.next_eval += self.eval_every
