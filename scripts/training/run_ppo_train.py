@@ -52,6 +52,11 @@ def sha256_of(p):
 
 def build_env(s1_scores_path):
     """Env réel TRAIN-only avec la clé s1_plan_scores si fournie."""
+    import logging
+    logging.getLogger("adan_trading_bot").setLevel(logging.WARNING)
+    for _name in list(logging.getLogger("adan_trading_bot").manager.loggerDict or {}):
+        if _name.startswith("adan_trading_bot"):
+            logging.getLogger(_name).setLevel(logging.WARNING)
     sys.path.insert(0, WORKTREE + "/src")
     from adan_trading_bot.common.config_loader import ConfigLoader
     from adan_trading_bot.data_processing.data_loader import ChunkedDataLoader
