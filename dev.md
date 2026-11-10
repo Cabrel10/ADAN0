@@ -35,17 +35,34 @@ TRAIN-only relié à System One, sans smoke présenté comme entraînement.
 
 ### En cours
 
-- Évaluation D3 complète des ~24 checkpoints (3 graines + v4 x2).
-- S-tests (27 pass attendus) après édition env.
+- **PPO 500k TRAIN-only en cours d'exécution** (pid varié, log
+  `/tmp/ppo500k.log` tronqué toutes les 30 min) : `models/ppo500k_s1729/`,
+  n_steps=500/batch=125, seed 1729, checkpoints tous les 50 000, éval
+  toutes les 5 000 dans `metrics_eval.jsonl`, preuve de branchement System
+  One consignée dans le rapport final (obs `s1_plan_scores` présente +
+  série non constante, shape 6). Débit réel : **~11.5 pas/s**
+  (mesures comparées 2 vs 4 threads : 2 threads plus rapide) → ETA ~12 h.
+- **S1 scellé** : `models/plan_system_one_final_s2718/best_calibrated.pt`
+  — sha256 `926e05fecac54bed11a80513172225d3424f6c9b8357c982e3ddefcb5394f10e`,
+  critère conjoint instr. n°2 (voir FICHE_S1.md du dossier) ; EV top-10 %
+  NÉGATIVE déclarée (−0.1042 R brut, −0.1130 R @0.875 % fees) ; SCORE
+  branché, PAS une garantie de rentabilité.
+- **Table de scores précalculée** :
+  `data/s1_scores/s1_train_s2718.npz` (5 565 états × 6 dims, TRAIN
+  v3_mae_trade 2017-09-20→2021-12-30, sha256
+  `96a33cfb38b361befa1da91dda3edd18682b5fb51216da0d6254aff1f04241e9`).
 
 ### Suivant (portes dans l'ordre)
 
-1. D3 → scellement du checkpoint System One (sha256 + fiche + manifest).
-2. Précalcul `data/s1_scores/*.npz` sur TRAIN (processus neuf).
-3. Lancement `run_ppo_train.py` 500k (nice, fond, resume possible).
-4. Pendant le run : audit causal 16 indicateurs + redo harnais paper
-   (bougies clôturées, kill-switch, idempotence) — aucune bascule avant le
-   500k terminé.
+1. **Fin des 500 000 transitions** → rapport `report_500000.json`, reload
+   processus neuf + preuve des 4 décisions (exigence mandat).
+2. Pendant le run : rien qui touche à l'env quasi-concurrent en CPU ;
+   consigner les éval dans le journal de session.
+3. Après les 500k : éval VAL 2022/2023 (BTC/DOGE séparés, vs
+   HOLD/aléatoire/top-k System One, 0.005/0.00875) + règle d'allumage.
+4. Harnais paper réel (bougies clôturées, kill-switch, idempotence) —
+   jamais lancé avant la preuve n°4.
+5. Audit causal des 16 indicateurs (filière v4_final).
 
 ---
 
