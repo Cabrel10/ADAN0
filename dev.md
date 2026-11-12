@@ -1664,3 +1664,14 @@ les DEUX médianes présentes ; ent_coef décroissant visible ; s1 non constante
   DEUX médianes présentes (0,42 h / 0,42 h à politique aléatoire) ;
   ent_coef_effective 0,006 → 0,002 (décroissance visible) ; EV par quartile
   p_tp calculée ; s1_obs_non_constant True ; PV 12,26 → 21,71 $ ; kills=resets.
+
+### LANCEMENT 500k (instr. n°6 §4) — 2026-11-12
+- **Heure Douala : 2026-11-12 09:47 CET (UTC+1) | UTC : 08:47 | PID 1063596**
+- Commande validée telle quelle : `--steps 500000 --seed 1729 --n-steps 2500
+  --batch-size 125 --gamma 0.998 --gae-lambda 0.95 --lr 3e-4 --ent-coef 0.01
+  --ckpt-every 50000 --eval-every 5000 --s1-scores data/s1_scores/
+  s1_train_s2718.npz --capital-tiers-sizing --thesis-48h --out
+  models/ppo500k_s1729_v2_final/` (répertoire NOUVEAU) ;
+- Truncateur de log actif (PID 1065094, 30 min) ;
+- AUCUNE modification du service en marche à partir de maintenant ;
+- Prochain point de contrôle : première éval 5k (portes G1–G6 + paper Phase E).
