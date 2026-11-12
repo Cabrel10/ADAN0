@@ -1570,3 +1570,20 @@ données, désormais sur le JEU DE LA THÈSE).
   steps** ;
 - Smoke thèse relancé sur données alignées : **42 TRADE_AUDIT_OPEN à ~529
   pas, 0 refus PLAN_GATE, equity mobile 18,79 $** — NON vacuole.
+
+### Calibrage G6 (12 nov, smoke aligné #1 : EXIT=1, G6 tirée)
+- Smoke aligné : 180 opens / 152 closes en 5 000 pas. Raisons :
+  **AGENT_CLOSE 150, EPISODE_END 1, DRAWDOWN_KILL 1, MAX_DURATION 0** ;
+- Durées (23 appariées) : médiane 12 pas (1,0 h), p90 22, max 84 (7 h) ;
+- Lecture : **l'env est CONFORME à la thèse** — 0 clôture forcée (le timeout
+  576 n'a jamais dû intervenir, EXIT politique survient avant) ; la fenêtre
+  576 est disponible (max tenu 7 h par la politique) ;
+- G6 a tiré sur une POLITIQUE ALÉATOIRE (25 % d'actions = EXIT à
+  l'initialisation → churn d'exploration inévitable). Porte recalibrée :
+  **G6_ACTIVE_FROM = 100 000 pas** (elle mesure la politique apprise, pas le
+  bruit d'exploration) ; avant ce seuil : accumulation journalisée ;
+- Le smoke #1 a écrasé son répertoire de sortie (réutilisé) — mesures
+  consignées ici (source de vérité) ; le smoke #2 (G6 calibré) est en cours.
+- Note positive : report `s1_obs_non_constant: true` — la série d'obs S1
+  varie désormais dans le run (preuve d'alignement en-run, contre le défaut
+  rétroactif documenté plus haut).

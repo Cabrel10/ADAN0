@@ -231,6 +231,9 @@ def main() -> int:
     GATE_WINDOW = 10000
     G6_MIN_TRADES = 20
     G6_MIN_MEDIAN_H = 24.0
+    # G6 ne tire qu'une fois la politique en apprentissage réel (calibrage
+    # smoke 12 nov : politique aléatoire = churn d'exploration, env conforme).
+    G6_ACTIVE_FROM = 100_000
     DISK_MIN_FREE_GB = 2.0
 
     class TrainMetrics(BaseCallback):
@@ -535,8 +538,16 @@ def main() -> int:
                         _fails.append(f"G5: disque {_free_gb:.2f} Go < 2 Go")
                 except Exception:
                     pass
-                # G6 — thèse 48h : médiane holding ≥ 24 h ET frac ≥48h > 0
-                if len(_durs) >= G6_MIN_TRADES:
+                # G6 — thèse 48h : médiane holding ≥ 24 h ET frac ≥48h > 0.
+                # CALIBRAGE : G6 mesure la POLITIQUE APPRISE, pas le bruit
+                # d'exploration. À 2 500 pas (politique aléatoire), 25 % des
+                # actions sont EXIT → churn d'exploration inévitable (mesuré
+                # smoke 12 nov : 150/152 closes = AGENT_CLOSE, 0 MAX_DURATION,
+                # l'env ne force rien — la fenêtre 576 est disponible). G6 ne
+                # tire donc qu'à partir de G6_ACTIVE_FROM (politique en cours
+                # d'apprentissage réel) ; avant, accumulation journalisée.
+                if (len(_durs) >= G6_MIN_TRADES
+                        and step >= G6_ACTIVE_FROM):
                     if _med_h < G6_MIN_MEDIAN_H or not _frac48:
                         _fails.append(
                             f"G6 thèse: holding médian {_med_h:.1f} h "
