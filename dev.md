@@ -1587,3 +1587,23 @@ données, désormais sur le JEU DE LA THÈSE).
 - Note positive : report `s1_obs_non_constant: true` — la série d'obs S1
   varie désormais dans le run (preuve d'alignement en-run, contre le défaut
   rétroactif documenté plus haut).
+
+### Smoke #2 (12 nov) — PASS, non vacuole, EXIT=0
+- 7 500 pas (surrender PPO), **EXIT=0**, erreur vide, ckpt `ppo500k_step_7500.zip`
+  + `report_7500.json` ;
+- **GATES PASS ×3** (évals 2500 / 5000 / 7500) :
+  - G1 : fenêtre ENTER 428, opens 247 (plans actifs 4 998/5 000 pas) ;
+  - G2 : argmax 58 % WAIT / 42 % HOLD — aucun verrou, sonde 0 erreur ;
+  - G3 : equity mobile 12,17 → 21,52 $ (max) ;
+  - G4 : min equity 12,17 $ ≥ 10,25 $ (50 % × 20,50 $) ; **kills 2 == resets 2** ;
+  - G5 : disque OK ; G6 : accumulation (429 closes) — active à 100 k ;
+- Sorties (346 closes parsées) : AGENT_CLOSE 341, DRAWDOWN_KILL 2,
+  stop_loss 2, **MaxDuration 1 — le timeout thèse 576 pas a FRAPPÉ une fois**
+  (preuve mécanisme fenêtre 48 h) ;
+- PnL exploration : −0,082 $/trade (frais + politique aléatoire) — attendu,
+  hors critères ;
+- Report : `s1_obs_key_present=True`, **`s1_obs_non_constant=True`** (l'obs
+  S1 varie dans le run — alignement prouvé en-run) ; hyperparams consignés
+  gamma 0.998 / gae_lambda 0.95 / n_epochs 10 / thesis_48h True ;
+- Répertoire smoke conservé comme artefact (pas de relance 500k sans feu
+  vert du patron — il lit les hyperparamètres avant).
