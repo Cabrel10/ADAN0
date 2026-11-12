@@ -1659,4 +1659,8 @@ données, désormais sur le JEU DE LA THÈSE).
 ### Re-smoke de qualification (instr. n°6 §3) — exigences
 opens réels sur barres à plan actif ; G1–G5 vertes ; G6 en accumulation avec
 les DEUX médianes présentes ; ent_coef décroissant visible ; s1 non constante.
-- Résultat : [EN COURS]
+- Résultat : **PASS, EXIT=0** — GATES ×3 (2500/5000/7500) ; opens cumulés 468 sur
+  plans actifs (fenêtre 7500 : ENTER 485, opens 285, plans 4998/5000) ; les
+  DEUX médianes présentes (0,42 h / 0,42 h à politique aléatoire) ;
+  ent_coef_effective 0,006 → 0,002 (décroissance visible) ; EV par quartile
+  p_tp calculée ; s1_obs_non_constant True ; PV 12,26 → 21,71 $ ; kills=resets.
