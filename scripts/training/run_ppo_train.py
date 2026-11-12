@@ -149,6 +149,14 @@ def main() -> int:
     ap.add_argument("--n-steps", type=int, default=500)
     ap.add_argument("--batch-size", type=int, default=125)
     ap.add_argument("--lr", type=float, default=3e-4)
+    # MANDAT PATRON (point 1-2, relance 48h) : horizon trade = 576 pas →
+    # gamma 0.998 (0.99 par défaut SB3 ≈ horizon effectif 100 pas = 8 h,
+    # incohérent avec un trade de 576 pas), gae_lambda 0.95, n_steps ≥ 2048.
+    # Contrainte 500k EXACTES : n_steps doit diviser 500 000 → 2500 retenu
+    # (≥ 2048, 500 000 = 2500 × 200 rollouts, batch 125 divise 2500).
+    ap.add_argument("--gamma", type=float, default=0.998)
+    ap.add_argument("--gae-lambda", type=float, default=0.95)
+    ap.add_argument("--n-epochs", type=int, default=10)
     ap.add_argument("--ent-coef", type=float, default=0.01,
                     help="Coefficient d'entropie PPO (instruction n°3 : 0.01 "
                          "constant — l'entropie stochastique seule ne prouve "
@@ -605,7 +613,8 @@ def main() -> int:
             model = PPO("MultiInputPolicy", env, seed=args.seed, verbose=0,
                         n_steps=args.n_steps, batch_size=args.batch_size,
                         learning_rate=args.lr, ent_coef=args.ent_coef,
-                        device="cpu")
+                        gamma=args.gamma, gae_lambda=args.gae_lambda,
+                        n_epochs=args.n_epochs, device="cpu")
         report["hyperparams"] = {
             "ent_coef": args.ent_coef,
             "capital_tiers_sizing": bool(args.capital_tiers_sizing),
@@ -613,6 +622,10 @@ def main() -> int:
             "gates": "G1 ENTER>0(10k+plans) G2 argmax<99,5% G3 equity mobile "
                      "G4 integrite 50%(10.25$) G5 disque 2Go G6 holding 48h",
             "lr": args.lr, "n_steps": args.n_steps, "batch_size": args.batch_size,
+            "gamma": args.gamma, "gae_lambda": args.gae_lambda,
+            "n_epochs": args.n_epochs,
+            "horizon_note": "trade 576 pas (48h) → gamma 0.998 / n_steps "
+                            "2500 ≥ horizon (mandat patron point 1-2)",
             "sizing_formula": "N = min(risk_per_trade_pct*equity/sl_pct, "
                               "max_position_size_pct*equity) — ENGAGÉ≠RISQUÉ",
         }

@@ -1471,3 +1471,102 @@ Le barème des 5 paliers (`config.yaml capital_tiers`) est INCHANGÉ : Micro 11�
   le kill 40 %, portes ENTER>0 + argmax HOLD < 99.5 % + equity mobile maintenues ;
   (b) autre cadrage décidé par le patron (ex. dd mesuré sur equity réalisée
   post-reset, ou seuil 45 %).
+
+## 14. Instruction n°5 (12 nov) — LA THÈSE FAIT LOI : spot, long-only, acheter bas → vendre haut, fenêtre ≥ 48 h
+
+### 0. STOP du 500k en cours
+Aucun run en cours au moment de l'instruction (le v2 était déjà stoppé à la porte
+20k, archivé). Rien à faire — consigné.
+
+### 1. TABLEAU DE VERDICT env-vs-thèse (audit mesuré, artefacts cités)
+
+| # | Ligne d'audit | Mesure (artefact) | Verdict |
+|---|---------------|-------------------|---------|
+| a | Durée de pas | 5 m (obs 5m/1h/4h, dataset bar_5m) ; 48 h = **576 pas** | ✓ conforme |
+| b | Durées de holding (run v2 stoppé, 272 trades appariés du log) | **médiane 13 pas = 1,1 h ; p90 2,2 h ; max 3,2 h ; 0 % ≥ 24 h ; 0 % ≥ 48 h** | ✗ **NON CONFORME** — churn |
+| c | Sorties par raison (742 closes du log v2) | AGENT_CLOSE (EXIT politique) **631 (85 %)**, MAX_DURATION (kill profil) 94, stop_loss 13, DRAWDOWN_KILL 3, EPISODE_END 1 | ✗ churn : EXIT précoce + kill profil |
+| d | Plans TRAIN (`train_v3_mae_trade_h576_tp15_20/plans.parquet`, 45 426 plans) | horizon **576 = 48 h pour 100 %** ; SL p50 2 % (1,67–3 %) ; TP p50 1,75 % (1,5–2 %, tp_r p50 0,83) ; MAE_R p50 0,804 ; entry FILLED_AT_NEXT_OPEN ; Y_TP_FIRST 54,1 % > Y_SL_FIRST 43,9 % | ✓ conforme |
+| e | Cadence plans TRAIN | 5 565 états / 1 594 j = **3,49 plans/j** (écart médian 4,7 h) | ✓ confirmé |
+| f | ENTER coïncidant avec plan actif | Couverture plans actifs (fusion fenêtres 48 h) : **86,4 %** du span TRAIN ; **MAIS le plan_book de l'env était un STUB** (`deque(["SYSTEM_BASE_V1"])`, plan_id_valid toujours True) → ENTER jamais plan-gated | ✗ gating absent → corrigé (§2a) |
+| g | Long-only | AUCUN chemin de short dans l'env ("SHORT" = label d'affichage seulement, size≥0 toujours) ; garde ajoutée (assert notional ≥ 0) | ✓ conforme |
+| h | Prix d'entrée | env: open[t+1] (TRADE_AUDIT_OPEN exec_src=open[t+1]) ; dataset: FILLED_AT_NEXT_OPEN | ✓ cohérent |
+| i | Mur de frais SOUS THÈSE | churn mesuré: 818 opens/20k pas = 1 trade/2,0 h ≈ **12 trades/j → drag frais 4,8 %/j** ; sous thèse: ≤ 3,5 trades/j (cadence plans) → drag ≤ 1,4 %/j ; frais/trade en R inchangés (0,4 % RT / SL 2 % = 0,2 R) mais la TRAÎNE est divisée par ~3,5 | **RECALÉ** : la conclusion « HOLD optimal » valait pour le jeu de scalping — correction consignée, pas effacée |
+
+### 2. Correctifs de conformité (fichiers existants, opt-in)
+- `multi_asset_chunked_env.py` : `_enter_plan_active()` — ENTER valide ssi un
+  état S1 est actif (decision_open_ts ≤ ts < +576 barres) ; refus journalisé
+  `[PLAN_GATE] cause=no_active_plan` ; fenêtre de trade = horizon plan
+  576 pas (opt-in `plan_window_thesis`) au lieu du kill profil scalper 20 pas ;
+  registre global des clôtures `_register_close_receipt` (durée marché,
+  raison, PnL, tier) ; garde long-only `[THESIS_VIOLATION]` ; compteurs
+  `_opens_total`/`_trade_tier_counts`/`_kill_count`/`_ep_pv_crests`.
+- `run_ppo_train.py` : portes continues G1–G6 à CHAQUE éval (§3) ;
+  `--thesis-48h` (survit au reload via `ADAN_THESIS_48H`) ; critères de
+  succès pré-enregistrés dans report.
+- Barème, kill −40 %, ECONOMIC_RESET, frais 1×, reward MTM : INCHANGÉS.
+
+### 3. Portes requalifiées (continues, à chaque éval 5k)
+- **G1** ENTER>0 sur fenêtre 10k CONTENANT des plans actifs (sinon N/A) ;
+  tirée → STOP avec raison HOLD_LOCK / FEE_WALL_CONVERGED / NO_ENTER, pas de
+  relance automatique.
+- **G2** argmax d'UNE intention < 99,5 % sur fenêtre 10k (ne tire que si
+  plans actifs ou positions — marché mort → WAIT dominant = sain).
+- **G3** equity mobile (fenêtre).
+- **G4** intégrité mécanisme : min equity ≥ **10,25 $** = 50 % × 20,50 $
+  (ancre = `sandbox.initial_capital` config gelée — PAS l'éval observée
+  20,43 $). Calibrage : kill −40 % → plancher épisode ≈ 12,30 $ ; BANKRUPT
+  11,50 $ = 56,1 % du capital ; min légitime observé 11,77 $ (overshoot
+  intra-step 0,53 $) ; 10,25 $ inatteignable si kill ET bankrupt
+  fonctionnent. **RÉTRO-VALIDATION** : v2 stoppé (min 11,77 $) → **PASS**
+  (l'ancienne porte 30 % : FAIL sur dd 42,4 % — preuve de calibrage).
+- **G4-bis** kills == resets (ECONOMIC_RESET défaillant sinon).
+- **G5** disque libre ≥ 2 Go.
+- **G6** (thèse) : médiane holding ≥ 24 h ET fraction trades ≥ 48 h > 0
+  (dès 20 trades fermés) — violation = churn revenu → STOP.
+
+### 4. Critères de succès PRÉ-ENREGISTRÉS
+Consignés dans `report["success_criteria"]` AVANT lancement : 500 000
+transitions exactes + exit 0 ; toutes portes vertes ; reload processus neuf
+(4 décisions) ; éval VAL ; aucun effondrement argmax ; trajectoire ENTER
+documentée. Réussite ≠ rentabilité / equity > 25 $ (mur de frais sous thèse :
+la dérive HOLD reste attendue — la valeur du run = l'artefact politique + les
+données, désormais sur le JEU DE LA THÈSE).
+
+### 5. Suivant
+- [ ] Smoke 5k portes thèse (en cours) → si vert : relance 500k répertoire NOUVEAU.
+- [ ] Paper (instruction n°4 §5) dès la première éval 5k verte.
+
+## 15. DÉCOUVERTE CRITIQUE — désalignement ts env vs table S1 (12 nov, smoke thèse)
+
+### Diagnostic (mesuré, pas supposé)
+- Probe env réel : après reset(seed=1729)+20 steps, barre 5m = **2026-05-01 13:45** ;
+- Table S1 (`s1_train_s2718.npz`, sha 96a33cfb…) couvre **2017-08-20 → 2021-12-29** ;
+- ⇒ `bisect` tombait TOUJOURS sur le dernier état (échu) → plan JAMAIS actif :
+  `plan_active_steps=0`, `opens_total=0`, **0 TRADE_AUDIT_OPEN** à 2500 pas,
+  2 refus `[PLAN_GATE]` — le smoke thèse était **VACUOLE** (portes G1/G2
+  qualifiées par plans>0 auraient passé sans rien prouver) ;
+- Cause racine : l'env chargeait `data/processed/indicators/train/BTCUSDT/`
+  = petits parquets **2026** (5m : 7 991 barres 2026-05→2026-07 ; 1h/4h
+  incohérents entre eux) — des artefacts d'ancienne pipeline, PAS la donnée
+  du dataset de plans ;
+- **Conséquence rétroactive majeure** : dans TOUS les runs antérieurs
+  (mandat 2026-11-10 → v2 stoppé), l'obs `s1_plan_scores` était la dernière
+  ligne de la table (2021-12-29) quasi CONSTANTE — le branchement S1 des runs
+  précédents ne transportait aucune information. Correction intellectuelle
+  consignée ; le run v2 n'était donc pas « S1 branché » au sens causal.
+
+### Fix d'alignement (appliqué, mesuré)
+- Le manifest du dataset de plans désigne la source :
+  `data/processed/BTCUSDT_binance/BTCUSDT_5m_featured.parquet`
+  (sha256 **3c4fd111…** = manifest `dataset_sha256` ✓ ; colonnes identiques
+  21/21 aux petits parquets) ;
+- Reconstruit `indicators/train/BTCUSDT/{5m,1h,4h}.parquet` depuis les
+  featured parquets **tranchés sur le span S1** (2017-08-20 → 2022-01-01 :
+  5m 457 673 barres, 1h 38 154, 4h 9 553) — chaque barre a un plan
+  potentiel, aucune zone morte 2022-2026 ;
+- Anciens petits parquets sauvegardés (`_small2026_backup/`) ; sha256 de
+  chaque nouveau fichier consigné (`{tf}.sha256`) ;
+- Probe post-fix : barre env dans le span (2021-10-06), **plan actif 50/50
+  steps** ;
+- Smoke thèse relancé sur données alignées : **42 TRADE_AUDIT_OPEN à ~529
+  pas, 0 refus PLAN_GATE, equity mobile 18,79 $** — NON vacuole.
