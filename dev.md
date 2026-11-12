@@ -1714,3 +1714,35 @@ les DEUX médianes présentes ; ent_coef décroissant visible ; s1 non constante
 - Défaut de calibrage G6 v2 reconnu : symétrique du défaut G4 corrigé
   avant — la porte a tiré avec un fondement métrique contaminé. Le fix
   (argmax dur pur, sans fallback) est à faire avant toute relance.
+
+### DÉCOUVERTE DÉCISIVE (replay greedy + audit code) — la fenêtre thèse 48h N'A JAMAIS été active
+- **Preuve empirique** : `holding_frac_ge_48h = 0.0` dans TOUTES les évals du
+  500k (et du re-smoke), avec des clôtures MaxDuration présentes ; replay
+  greedy déterministe (ckpt 50k, 4 000 pas, processus neuf, DRAPEAUX RUN
+  posés : ADAN_THESIS_48H=1 + ADAN_CAPITAL_TIERS_SIZING=1) → 51/58 clôtures
+  MaxDuration à EXACTEMENT 4,1667 h = 50 pas ;
+- **Preuve code** : `portfolio_manager.py` (~ligne 1300) force-close
+  indépendant lit `trading_rules.duration_tracking.5m.max_duration_steps = 50`
+  (config.yaml:1522) SANS consulter `plan_window_thesis` → la branche thèse
+  de l'env (multi_asset_chunked_env.py ~8126 : max_steps = PLAN_HORIZON_STEPS
+  = 576) est du code mort, le PM ferme avant ;
+- **Correction rétroactive honnête** : la mention « timeout 576 déclenché 1× »
+  du smoke d'octobre est CORRIGÉE — aucun trade n'a jamais atteint 48 h dans
+  aucun run de la session ; la fenêtre fournie à la politique = 50 pas
+  (4,17 h), PAS 576 (48 h) ;
+- **Conséquence G6** : médiane ≥ 24 h était mathématiquement INFRAISIBLE
+  (cap structurel 4,17 h) → le STOP POLICY_CHURN à 100k est un faux positif
+  structurel, indépendamment du défaut de sonde argmax déjà consigné ;
+- **Ce que le replay greedy établit VRAIMENT** (politique ckpt 50k, argmax
+  pur) : EXIT argmax 0 %, 88 % des trades (51/58) tenus jusqu'au cap
+  structurel de l'env (4,17 h), 6 SL, 1 TP, 0 sortie volontaire → la
+  patience gourmande est RÉELLE ; classification honnête = ENTROPY_CHURN
+  (flag, PAS de stop) ;
+- **Signal S1 faible mais présent** : EV par quartile p_tp sous greedy —
+  q4 +0,028 $/trade (n=15) POSITIF contre q1 −0,027 / q2 −0,113 / q3 −0,040 ;
+  sous échantillonnage (run), tous les quartiles ≈ −0,05 plat ;
+- **Le diagnostic économique tient** : EV globale négative (frais 0,4 % RT),
+  churn échantillonné = équilibre rationnel, 28 kills==resets en 100k pas ;
+- **Fix requis avant toute relance** : le PM doit respecter
+  `plan_window_thesis` (passer la fenêtre effective au force-close PM) ;
+  re-smoke de qualification ensuite ; relance sur arbitrage patron.
