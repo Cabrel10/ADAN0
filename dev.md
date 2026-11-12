@@ -1607,3 +1607,56 @@ données, désormais sur le JEU DE LA THÈSE).
   gamma 0.998 / gae_lambda 0.95 / n_epochs 10 / thesis_48h True ;
 - Répertoire smoke conservé comme artefact (pas de relance 500k sans feu
   vert du patron — il lit les hyperparamètres avant).
+
+## 16. Instruction n°6 — feu vert conditionnel : décroissance ent_coef + G6 classifiée + éval VAL alignée
+
+### Anti-contamination TRAIN/VAL (vérifiée, zéro chevauchement)
+- Barres TRAIN alignées : 2017-08-20 → **2022-01-01 exclu** (457 673 barres 5m) ;
+- Plans VAL (`val_v3_mae_trade_h576_tp15_20`) : états **2022-01-03 → 2023-12-29**
+  (2 996 états, 23 444 plans) → **aucune barre de VAL dans le TRAIN** ✓ ;
+- Découverte secondaire : `indicators/val/` contenait AUSSI des parquets 2026
+  synthétiques → l'éval VAL finale aurait subi le même désalignement.
+  Reconstruits du featured parquet sur span VAL (5m 210 224 barres, 1h 17 519,
+  4h 4 380 ; 2022-01-01 → 2024-01-01 ; anciens sauvegardés `_small2026_backup/`,
+  sha consignés `{tf}.sha256`) ;
+- Table **S1 VAL** précalculée : `s1_val_s2718.npz` (2 996 états, sha 3cfcfd7d…)
+  — inférence du checkpoint SCELLÉ s2718 (best_calibrated.pt sha 926e05fe…)
+  avec le contrat de marché scellé (`ADAN_FEE_EVIDENCE_PATH` = preuve expirée
+  2026-11-04 + `ADAN_REGISTRY_SHA256_ALLOWED` 6dac1c39…, méthode du run du
+  10 nov, warning post-hoc consigné). AUCUNE fuite : le PPO n'entraîne que sur
+  TRAIN 2017-2021 ; la table VAL sert à l'éval VAL de fin de run uniquement.
+
+### Correctif 2a — ent_coef DÉCROISSANT (fiche `9f7c537`)
+- Linéaire 0,01 → 0,002 sur `--steps` : `model.ent_coef = max(0.002, 0.01 −
+  0.008 × t/steps)` appliqué À CHAQUE PAS dans `_on_step` ;
+- Vérifié : SB3 PPO lit `self.ent_coef` à chaque update (ppo.py:256,
+  `loss += self.ent_coef * entropy_loss`) → mutation effective au rollout
+  suivant, pas de patch callback nécessaire ;
+- Valeur effective consignée par éval : `ent_coef_effective` dans le JSONL.
+
+### Correctif 2b — G6 CLASSIFIÉE (fiche `b603dec` + `9f7c537`)
+- Registre des clôtures enrichi : `open_step` + `p_tp_first` du plan actif à
+  l'ouverture (helper env `_current_s1_row`, même sémantique de fenêtre que
+  `_enter_plan_active`) ;
+- Médiane de holding ARGMAX : premier pas où l'argmax = EXIT (intent 3)
+  pendant le trade (historique argmax complet au pas près) ; sinon la close
+  du trade ;
+- À partir de 100k pas (et ≥ 20 trades) :
+  - **POLICY_CHURN** (TIRÉE) : médiane échantillonnée < 24 h ET médiane
+    argmax < 24 h → STOP + diagnostic (reward MTM, coût de sortie,
+    sélection des entrées) ;
+  - **ENTROPY_CHURN** (NON tirée) : échantillonnée < 24 h MAIS argmax
+    ≥ 24 h → flag `g6_flag` dans le JSONL, PAS de stop ; le patron arbitre
+    ent_coef au prochain rapport.
+
+### Éval VAL de fin de run (instr. n°6 §7)
+- `replay_final_in_new_process(..., split="val")` : rollout déterministe
+  400 pas en processus NEUF sur VAL 2022-2023 alignée + `--s1-scores-val`
+  (défaut `data/s1_scores/s1_val_s2718.npz`) ;
+- Report final : `report["val_eval"]` (intent_counts, opens) ; skippé
+  explicitement si la table est absente.
+
+### Re-smoke de qualification (instr. n°6 §3) — exigences
+opens réels sur barres à plan actif ; G1–G5 vertes ; G6 en accumulation avec
+les DEUX médianes présentes ; ent_coef décroissant visible ; s1 non constante.
+- Résultat : [EN COURS]
