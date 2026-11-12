@@ -52,8 +52,13 @@ def sha256_of(p):
     return h.hexdigest()
 
 
-def build_env(s1_scores_path):
-    """Env réel TRAIN-only avec la clé s1_plan_scores si fournie."""
+def build_env(s1_scores_path, split="train"):
+    """Env réel avec la clé s1_plan_scores si fournie.
+
+    split="train" (défaut) : TRAIN 2017-2021 aligné (§15) ;
+    split="val" : VAL 2022-2023 alignée (reconstruite du featured parquet,
+    sha consigné) + table s1_val — pour l'éval VAL de fin de run.
+    """
     import logging
     logging.getLogger("adan_trading_bot").setLevel(logging.WARNING)
     for _name in list(logging.getLogger("adan_trading_bot").manager.loggerDict or {}):
@@ -72,7 +77,7 @@ def build_env(s1_scores_path):
     cfg["environment"]["action_space"] = "discrete4"
     wc = dict(cfg.get("workers", {}).get("w1", {}))
     wc.update({
-        "worker_id": 0, "data_split": "train", "data_split_override": "train",
+        "worker_id": 0, "data_split": split, "data_split_override": split,
         "timeframes": ["5m", "1h", "4h"], "assets": ["BTCUSDT"],
         "quiet": True, "env_seed": 1729,
         "s1_scores_path": s1_scores_path or "",
@@ -105,9 +110,10 @@ def _read_initial_capital() -> float:
         return 20.50
 
 
-def replay_final_in_new_process(ckpt, s1_scores_path, n=400, seed=1729):
+def replay_final_in_new_process(ckpt, s1_scores_path, n=400, seed=1729,
+                                split="train"):
     """Processus NEUF : PPO.load du checkpoint final, rollout déterministe
-    TRAIN, comptage WAIT/ENTER/HOLD/EXIT. Preuve n°4 du mandat."""
+    TRAIN (ou VAL avec split="val"), comptage WAIT/ENTER/HOLD/EXIT."""
     code = f"""
 import sys, json, os, numpy as np
 os.environ["ADAN_MTM_REWARD"] = "1"
@@ -115,7 +121,7 @@ os.environ["ADAN_TRAINING_SILENT"] = "1"
 sys.path.insert(0, {WORKTREE!r} + "/src")
 sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})
 import run_ppo_train as rpt
-env = rpt.build_env({s1_scores_path!r})
+env = rpt.build_env({s1_scores_path!r}, split={split!r})
 from stable_baselines3 import PPO
 model = PPO.load({ckpt!r}, env=env)
 obs, _ = env.reset(seed={int(seed)})
@@ -172,6 +178,10 @@ def main() -> int:
     ap.add_argument("--ckpt-every", type=int, default=50000)
     ap.add_argument("--eval-every", type=int, default=5000)
     ap.add_argument("--s1-scores", default=os.environ.get("S1_SCORES_PATH", ""))
+    ap.add_argument("--s1-scores-val", default=os.environ.get(
+        "S1_SCORES_VAL_PATH", "data/s1_scores/s1_val_s2718.npz"),
+        help="Table S1 VAL (checkpoint scellé, split val 2022-2023) pour "
+             "l'éval VAL de fin de run (désactivé si chemin absent)")
     ap.add_argument("--out", default=str(REPO / "models" / "ppo500k_s1729"))
     ap.add_argument("--skip-reload-proof", action="store_true")
     ap.add_argument("--resume", action="store_true")
@@ -245,10 +255,13 @@ def main() -> int:
         Une seule porte violée → STOP immédiat + diagnostic.
         """
 
-        def __init__(self, eval_every, ckpt_every, initial_capital=None):
+        def __init__(self, eval_every, ckpt_every, initial_capital=None,
+                     ent0=0.01, steps_total=500000):
             super().__init__()
             self.eval_every = eval_every
             self.ckpt_every = ckpt_every
+            self.ent0 = float(ent0)          # décroissance ent_coef (instr. n°6)
+            self.steps_total = max(1, int(steps_total))
             self.next_eval, self.next_ckpt = eval_every, ckpt_every
             self.ep_rewards, self.ep_lens = [], []
             self.entropy, self.ev = [], []
@@ -268,6 +281,10 @@ def main() -> int:
             self.argmax_hist_all = {0: 0, 1: 0, 2: 0, 3: 0}
             self.argmax_probe_errors = 0
             self.argmax_probe_err_last = None
+            # HISTORIQUE ARGMAX COMPLET (instr. n°6, G6 classifiée) :
+            # (step, intent) de chaque pas sondé — pour la médiane de holding
+            # argmax par trade (premier EXIT argmax pendant le trade).
+            self.argmax_hist_full = []
             # Cumuls jamais réinitialisés (ancre = capital config, PAS 1re éval)
             self.pv_min_all = self.pv_max_all = None
             self.dd_max_all = 0.0
@@ -321,6 +338,16 @@ def main() -> int:
             return self.hist[0] if self.hist else None
 
         def _on_step(self):
+            # INSTR. N°6 §2a : décroissance LINÉAIRE ent_coef (0,01 → 0,002
+            # sur steps_total). SB3 lit self.ent_coef à CHAQUE update
+            # (ppo.py train() : loss += self.ent_coef * entropy_loss) —
+            # la mutation par pas est donc effective au rollout suivant.
+            try:
+                self.model.ent_coef = max(
+                    0.002, self.ent0 - 0.008 * self.num_timesteps
+                    / self.steps_total)
+            except Exception:
+                pass
             actions = self.locals.get("actions")
             if actions is not None:
                 vals, counts = np.unique(np.asarray(actions).reshape(-1), return_counts=True)
@@ -380,6 +407,8 @@ def main() -> int:
                         self.argmax_hist_all[_am] += 1
                         self.argmax_samples.append(
                             (int(self.num_timesteps), _am))  # fenêtre G2
+                        self.argmax_hist_full.append(
+                            (int(self.num_timesteps), _am))  # G6 classifiée
                         if _am == self.argmax_last:
                             self.argmax_streak += 1
                         else:
@@ -450,6 +479,67 @@ def main() -> int:
                 _frac48 = (float(np.mean([d >= 48.0 for d in _durs]))
                            if _durs else None)
                 _tier_counts = dict(getattr(o, "_trade_tier_counts", {}) or {})
+                # ── G6 CLASSIFIÉE (instr. n°6 §2b) : médiane de holding
+                # ARGMAX — premier pas où l'argmax est EXIT (intent 3)
+                # pendant le trade ; sinon close du trade. Mesure la
+                # PATIENCE de la politique gourmande, hors bruit
+                # d'échantillonnage entropique.
+                try:
+                    _am_steps = np.array([s for s, _ in self.argmax_hist_full],
+                                         dtype=np.int64)
+                    _am_ints = np.array([a for _, a in self.argmax_hist_full],
+                                        dtype=np.int64)
+                except Exception:
+                    _am_steps = _am_ints = None
+                _amdurs = []
+                if _am_steps is not None and _am_steps.size:
+                    for t in self.trades:
+                        _os_, _cs_ = t.get("open_step"), t.get("step")
+                        if _os_ is None or _cs_ is None or _cs_ <= _os_:
+                            continue
+                        _lo = int(np.searchsorted(_am_steps, _os_))
+                        _hi = int(np.searchsorted(_am_steps, _cs_,
+                                                  side="right"))
+                        _idx = np.flatnonzero(_am_ints[_lo:_hi] == 3)
+                        if _idx.size:
+                            _amdurs.append(
+                                (int(_am_steps[_lo + int(_idx[0])]) - _os_)
+                                * 5.0 / 60.0)
+                        else:
+                            _amdurs.append((_cs_ - _os_) * 5.0 / 60.0)
+                _am_med_h = float(np.median(_amdurs)) if _amdurs else None
+                # ── EV par quartile de p_tp (patron : le seul graphique
+                # qui compte — la politique apprend-elle à n'entrer que
+                # quand le score S1 implique une EV conditionnelle > 0 ?)
+                _ptp_arr = [t.get("p_tp_first") for t in self.trades
+                            if t.get("p_tp_first") is not None]
+                _evq = None
+                if len(_ptp_arr) >= 8:
+                    _pnl_ptp = [t["pnl"] for t in self.trades
+                                if t.get("p_tp_first") is not None]
+                    _q = np.quantile(np.asarray(_ptp_arr), [0.25, 0.5, 0.75])
+                    _evq = {}
+                    for _nm, _lo_, _hi_ in (("q1", None, float(_q[0])),
+                                            ("q2", float(_q[0]), float(_q[1])),
+                                            ("q3", float(_q[1]), float(_q[2])),
+                                            ("q4", float(_q[2]), None)):
+                        _sel = [p for p, v in zip(_pnl_ptp, _ptp_arr)
+                                if (_lo_ is None or v >= _lo_)
+                                and (_hi_ is None or v < _hi_)]
+                        _evq[_nm] = {"n": len(_sel),
+                                     "ev": (float(np.mean(_sel))
+                                            if _sel else None)}
+                # ── Classification G6 (instr. n°6 §2b) — AVANT l'écriture
+                # JSONL pour que la ligne d'éval porte le flag même si la
+                # porte tire ensuite.
+                _g6_flag = None
+                if len(_durs) >= G6_MIN_TRADES and step >= G6_ACTIVE_FROM:
+                    _churn = (_med_h < G6_MIN_MEDIAN_H or not _frac48)
+                    if _churn and (_am_med_h is not None
+                                   and _am_med_h < G6_MIN_MEDIAN_H):
+                        _g6_flag = "POLICY_CHURN"
+                    elif _churn:
+                        _g6_flag = "ENTROPY_CHURN"
                 # ── Crêtes d'equity par épisode (instruction n°5) ──
                 _crests = list(getattr(o, "_ep_pv_crests", []) or [])
                 _ep_cur = float(getattr(o, "_ep_pv_max", 0.0) or 0.0)
@@ -466,6 +556,11 @@ def main() -> int:
                     "trades_closed_n": len(self.trades),
                     "holding_median_h": _med_h,
                     "holding_frac_ge_48h": _frac48,
+                    "holding_argmax_median_h": _am_med_h,
+                    "g6_flag": _g6_flag,
+                    "ent_coef_effective": float(
+                        getattr(self.model, "ent_coef", self.ent0)),
+                    "ev_by_p_tp_quartile": _evq,
                     "tier_counts": _tier_counts,
                     "opens_total": opens_cum,
                     "plan_active_steps": plans_cum,
@@ -538,21 +633,23 @@ def main() -> int:
                         _fails.append(f"G5: disque {_free_gb:.2f} Go < 2 Go")
                 except Exception:
                     pass
-                # G6 — thèse 48h : médiane holding ≥ 24 h ET frac ≥48h > 0.
-                # CALIBRAGE : G6 mesure la POLITIQUE APPRISE, pas le bruit
-                # d'exploration. À 2 500 pas (politique aléatoire), 25 % des
-                # actions sont EXIT → churn d'exploration inévitable (mesuré
-                # smoke 12 nov : 150/152 closes = AGENT_CLOSE, 0 MAX_DURATION,
-                # l'env ne force rien — la fenêtre 576 est disponible). G6 ne
-                # tire donc qu'à partir de G6_ACTIVE_FROM (politique en cours
-                # d'apprentissage réel) ; avant, accumulation journalisée.
-                if (len(_durs) >= G6_MIN_TRADES
-                        and step >= G6_ACTIVE_FROM):
-                    if _med_h < G6_MIN_MEDIAN_H or not _frac48:
-                        _fails.append(
-                            f"G6 thèse: holding médian {_med_h:.1f} h "
-                            f"(≥24h requis), frac ≥48h {_frac48:.1%} — "
-                            f"le churn est revenu ({len(_durs)} trades)")
+                # G6 — consommé depuis la classification (voir plus haut) :
+                #   POLICY_CHURN → STOP ; ENTROPY_CHURN → flag, PAS de stop.
+                if _g6_flag == "POLICY_CHURN":
+                    _fails.append(
+                        f"G6 POLICY_CHURN: holding échantillonné "
+                        f"{_med_h:.1f} h ET argmax {_am_med_h:.1f} h "
+                        f"< 24 h, frac ≥48h {_frac48:.1%} "
+                        f"({len(_durs)} trades) — la politique apprend "
+                        f"le mauvais jeu (diagnostic: reward MTM, "
+                        f"coût de sortie, sélection des entrées)")
+                elif _g6_flag == "ENTROPY_CHURN":
+                    print(f"[G6] ENTROPY_CHURN step {step}: échantillonné "
+                          f"{_med_h:.1f} h < 24 h MAIS argmax "
+                          f"{_am_med_h:.1f} h ≥ 24 h — patience gourmande "
+                          f"réelle, churn d'échantillonnage entropique "
+                          f"(ent_coef) — PAS de stop, arbitrage patron",
+                          flush=True)
                 elif len(_durs):
                     print(f"[G6] accumulation {len(_durs)}/{G6_MIN_TRADES} "
                           f"trades fermés — porte non applicable encore",
@@ -612,7 +709,8 @@ def main() -> int:
                 "un 500k sans branchement comme celui qui est demandé")
 
         cb = TrainMetrics(args.eval_every, args.ckpt_every,
-                          initial_capital=_read_initial_capital())
+                          initial_capital=_read_initial_capital(),
+                          ent0=args.ent_coef, steps_total=args.steps)
         model = None
         if args.resume:
             prior = sorted(out_dir.glob("ppo500k_step_*.zip"),
@@ -681,6 +779,31 @@ def main() -> int:
             }
         except Exception as exc:
             report["error"] = f"reload_proof_failed: {type(exc).__name__}: {exc}"
+
+        # ── ÉVAL VAL (instr. n°6 §7) : rollout déterministe en processus
+        # NEUF sur le split VAL 2022-2023 ALIGNÉ (indicators/val reconstruits
+        # du featured parquet, sha consignés) + table S1 VAL précalculée
+        # avec le checkpoint scellé s2718 (inférence seule — aucune fuite
+        # dans le training PPO, qui ne voit que TRAIN 2017-2021).
+        try:
+            _val_s1 = (args.s1_scores_val
+                       if args.s1_scores_val and Path(args.s1_scores_val).exists()
+                       else None)
+            if _val_s1:
+                _vp = replay_final_in_new_process(
+                    final_zip, _val_s1, n=400, seed=args.seed,
+                    split="val")
+                report["val_eval"] = {
+                    "s1_scores_path": _val_s1,
+                    "split": "val",
+                    "intent_counts": _vp.get("intent_counts"),
+                    "executed_trades_opened":
+                        _vp.get("executed_trades_opened"),
+                }
+            else:
+                report["val_eval"] = {"skipped": "s1_scores_val absent"}
+        except Exception as exc:
+            report["val_eval"] = {"error": f"{type(exc).__name__}: {exc}"}
 
     half = out_dir / f"ppo500k_step_{done_t}.zip"
     report.pop("traceback", None)
