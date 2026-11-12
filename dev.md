@@ -1675,3 +1675,42 @@ les DEUX médianes présentes ; ent_coef décroissant visible ; s1 non constante
 - Truncateur de log actif (PID 1065094, 30 min) ;
 - AUCUNE modification du service en marche à partir de maintenant ;
 - Prochain point de contrôle : première éval 5k (portes G1–G6 + paper Phase E).
+
+## 17. STOP du 500k à 100 000 pas — G6 POLICY_CHURN tirée (instr. n°6 §2b appliquée)
+
+### Fait (artefact + exit code)
+- **EXIT=1 à step 100 000** ; artefact `report_failed.json` (RuntimeError
+  « PORTES VIOLÉES à step 100000 : G6 POLICY_CHURN ») ;
+- Éval 100k écrite AVANT le raise (JSONL, `g6_flag: POLICY_CHURN`) ;
+- Log préservé : `/tmp/opencode/ppo500k_v2_final_final_log_snapshot.log`
+  (157 684 lignes ; truncateur tué PID 1065094 après la mort du run) ;
+- Checkpoint disponible : `ppo500k_step_50000.zip` (le 100k jamais atteint) ;
+- **le run a obéi à sa porte** : POLICY_CHURN = STOP obligatoire, exécuté.
+
+### Chiffres à 100k
+- holding échantillonné 0,83 h (10 pas) / argmax 0,75 h — < 24 h tous deux
+  → critère patron FEE_WALL_CHURN (< 20 pas) AUSSI atteint ;
+- EXIT échantillonné 3,0 % (plateau depuis ~50k : 4,8 % → 3,0 %) ;
+- **argmax EXIT = 0,0 % depuis 10k pas** — la politique gourmande ne sort
+  JAMAIS par EXIT ;
+- ent_coef_effective 0,0084 ; entropy 1,11 stable ;
+- EV/trade −0,054 $ constant depuis 20k ; EV par quartile p_tp plate
+  (q1 −0,0535 / q2 −0,0592 / q3 −0,0536 / q4 −0,0514) → **aucune sélection
+  d'entrées apprise** ;
+- fenêtre finale du log : 217 AGENT_CLOSE / 74 MaxDuration / 11 SL / 1 TP ;
+- kills 28 == resets 28 (hémorragie de frais → kill → reset, 28 cycles).
+
+### Diagnostic honnête — la classification POLICY_CHURN est SUSPECTE
+- Le calcul `holding_argmax_median_h` retombe sur la close ÉCHANTILLONNÉE
+  du trade quand aucun EXIT argmax n'apparaît dans la fenêtre (fallback) ;
+  or argmax EXIT = 0 % → l'argmax médian ≈ la médiane échantillonnée :
+  la sonde ne mesure PAS la patience gourmande ;
+- Classification pure (patron) : argmax EXIT 0 % ⇒ patience réelle en
+  dimension EXIT ⇒ aurait dû être **ENTROPY_CHURN** (flag, PAS de stop) ;
+- MAIS le critère indépendant du patron tient : médiane 10 pas < 20 pas à
+  100k → **FEE_WALL_CHURN confirmé** de toute façon ;
+- Replay GREEDY déterministe processus neuf (ckpt 50k, 4 000 pas) lancé
+  pour trancher : holding médian + raisons de clôture sous argmax pur.
+- Défaut de calibrage G6 v2 reconnu : symétrique du défaut G4 corrigé
+  avant — la porte a tiré avec un fondement métrique contaminé. Le fix
+  (argmax dur pur, sans fallback) est à faire avant toute relance.
