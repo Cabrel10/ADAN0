@@ -29,9 +29,11 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -79,10 +81,28 @@ def build_env(s1_scores_path):
         # Passé via ADAN_CAPITAL_TIERS_SIZING pour survivre au processus NEUF
         # du reload-final (preuve greedy dans les mêmes conditions).
         "capital_tiers": bool(os.environ.get("ADAN_CAPITAL_TIERS_SIZING")),
+        # INSTRUCTION N°5 (thèse spot 48h) : fenêtre de trade = horizon du
+        # plan (576 pas = 48 h) au lieu du kill profil scalper (20 pas).
+        # ADAN_THESIS_48H pour survivre au processus NEUF du reload-final.
+        "plan_window_thesis": bool(os.environ.get("ADAN_THESIS_48H")),
     })
     data = ChunkedDataLoader(config=cfg, worker_config=wc, worker_id=0).load_chunk(0)
     return MultiAssetChunkedEnv(data=data, config=cfg, worker_config=wc,
                                 worker_id=0, live_mode=False)
+
+
+def _read_initial_capital() -> float:
+    """Ancre G4 = sandbox.initial_capital de la config GELÉE (20,50 $).
+
+    PAS la première éval observée (20,43 $) — instruction n°4 : l'ancre
+    vient de la config, pas d'une mesure.
+    """
+    try:
+        import yaml
+        cfg = yaml.safe_load(open(Path(WORKTREE) / "config" / "config.yaml"))
+        return float(cfg.get("sandbox", {}).get("initial_capital", 20.50))
+    except Exception:
+        return 20.50
 
 
 def replay_final_in_new_process(ckpt, s1_scores_path, n=400, seed=1729):
@@ -137,6 +157,10 @@ def main() -> int:
                     help="Sizing contractuel capital_tiers (ENGAGÉ≠RISQUÉ, "
                          "N = min(R/d, plafond×equity)) dans l'env. "
                          "Sans ce drapeau : comportement OFF bit-exact S1–S16.")
+    ap.add_argument("--thesis-48h", action="store_true",
+                    help="INSTRUCTION N°5 : fenêtre de trade = horizon plan "
+                         "576 pas (48h) au lieu du kill profil scalper "
+                         "(20 pas) — ENTER plan-gated, long-only.")
     ap.add_argument("--ckpt-every", type=int, default=50000)
     ap.add_argument("--eval-every", type=int, default=5000)
     ap.add_argument("--s1-scores", default=os.environ.get("S1_SCORES_PATH", ""))
@@ -155,6 +179,8 @@ def main() -> int:
         raise SystemExit("--batch-size doit diviser --n-steps")
     if args.capital_tiers_sizing:
         os.environ["ADAN_CAPITAL_TIERS_SIZING"] = "1"
+    if args.thesis_48h:
+        os.environ["ADAN_THESIS_48H"] = "1"
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -172,13 +198,43 @@ def main() -> int:
         "s1_scores_path": s1_path,
         "s1_scores_sha256": sha256_of(Path(s1_path)) if s1_path else None,
         "ckpt_lst": [], "evals": [], "error": "", "wait_pct_alert": False,
+        # ── CRITÈRES DE SUCCÈS PRÉ-ENREGISTRÉS (instruction n°4 §4) ──────
+        # Run d'APPRENTISSAGE, pas de rentabilité. Consigné AVANT lancement —
+        # aucune rationalisation post-hoc.
+        "success_criteria": {
+            "steps_exact_500000_exit0": True,
+            "all_gates_green_G1_G6": True,
+            "reload_new_process_4_intents_proof": True,
+            "val_eval_produced": True,
+            "no_argmax_collapse": True,
+            "enter_trajectory_documented": True,
+            "NOT_success": ["rentabilité", "equity>25$", "drawdown borné — "
+                            "le mur de frais rend la dérive HOLD optimale "
+                            "dans le jeu de la thèse ; la valeur du run = "
+                            "l'artefact politique + les données"],
+        },
     }
 
-    class TrainMetrics(BaseCallback):
-        """Métriques par fenêtre d'éval : épisodes / entropie / % 4 actions /
-        EV / drawdown — alimentées UNIQUEMENT par les objets réels SB3/ENV."""
+    # ── INSTRUCTION N°4/N°5 : portes CONTINUES G1–G6 ─────────────────────
+    # Ancres: capital initial config (gelée) 20.50 $; fenêtre glissante 10k.
+    INITIAL_CAPITAL = 20.50
+    G4_FLOOR = 0.50 * INITIAL_CAPITAL   # 10.25 $ — inatteignable si kill
+    # −40 % + BANKRUPT 11.50 $ fonctionnent (calibrage consigné dev.md §14).
+    GATE_WINDOW = 10000
+    G6_MIN_TRADES = 20
+    G6_MIN_MEDIAN_H = 24.0
+    DISK_MIN_FREE_GB = 2.0
 
-        def __init__(self, eval_every, ckpt_every):
+    class TrainMetrics(BaseCallback):
+        """Métriques + portes continues à CHAQUE éval (instruction n°4 §2).
+
+        G1 ENTER>0 (fenêtre 10k avec plans actifs) ; G2 argmax <99,5 % ;
+        G3 equity mobile ; G4 intégrité mécanisme (min equity ≥ 50 % du
+        capital config) ; G5 disque ≥ 2 Go ; G6 thèse 48h (holding).
+        Une seule porte violée → STOP immédiat + diagnostic.
+        """
+
+        def __init__(self, eval_every, ckpt_every, initial_capital=None):
             super().__init__()
             self.eval_every = eval_every
             self.ckpt_every = ckpt_every
@@ -189,22 +245,31 @@ def main() -> int:
             self.pv_min = self.pv_max = None
             self.dd_max = 0.0
             self.n_wait_heavy = 0
+            self.initial_capital = float(
+                initial_capital if initial_capital else INITIAL_CAPITAL)
+            self.g4_floor = 0.50 * self.initial_capital
             # SONDE ARGMAX (instruction n°3) : l'entropie stochastique ne prouve
             # rien — c'est l'argmax déterministe qui définissait le HOLD-lock.
             self.argmax_last = None
             self.argmax_streak = 0
             self.argmax_hist_win = {0: 0, 1: 0, 2: 0, 3: 0}
+            self.argmax_samples = deque()   # (step, intent) — fenêtre glissante G2
             self.argmax_hist_all = {0: 0, 1: 0, 2: 0, 3: 0}
             self.argmax_probe_errors = 0
             self.argmax_probe_err_last = None
-            # Porte 20k : cumuls jamais réinitialisés
+            # Cumuls jamais réinitialisés (ancre = capital config, PAS 1re éval)
             self.pv_min_all = self.pv_max_all = None
             self.dd_max_all = 0.0
-            self.enter_filled_seen = 0
-            self.gate20k_checked = False
-            self.pv_baseline = None  # pv au premier pas = capital de départ
+            self.pv_gt22_count = 0
+            # Fenêtre glissante : (step, enter_cum, plans_cum, opens_cum,
+            # kill_cum, life_cum, pv_min, pv_max)
+            self.hist = deque()
+            self.trades_read = 0            # drain de _closed_trades_global
+            self.trades = []                # dicts duration_h/reason/pnl/tier/step
+            self.term_events = deque(maxlen=200)  # (step, termination_reason)
+            self.gate_fails = 0
 
-        def snapshot(self, step, env_counts, wall):
+        def snapshot(self, step, env_counts, wall, extra):
             total = max(1, sum(self.action_counts.values()))
             metrics = {
                 "step": step,
@@ -225,6 +290,7 @@ def main() -> int:
                 "argmax_probe_err_last": self.argmax_probe_err_last,
                 "wall_s_total": round(wall, 1),
             }
+            metrics.update(extra)
             return metrics
 
         def reset(self):
@@ -233,6 +299,15 @@ def main() -> int:
             self.pv_min = self.pv_max = None
             self.dd_max = 0.0
             self.argmax_hist_win = {0: 0, 1: 0, 2: 0, 3: 0}
+
+        def _window(self, step):
+            """Retire les entrées plus vieilles que la fenêtre, renvoie la base."""
+            while len(self.hist) > 1 and self.hist[1][0] <= step - GATE_WINDOW:
+                self.hist.popleft()
+            while (len(self.argmax_samples) > 1
+                   and self.argmax_samples[1][0] <= step - GATE_WINDOW):
+                self.argmax_samples.popleft()
+            return self.hist[0] if self.hist else None
 
         def _on_step(self):
             actions = self.locals.get("actions")
@@ -245,19 +320,20 @@ def main() -> int:
                 info = infos[0]
                 pv = info.get("portfolio_value")
                 if isinstance(pv, (int, float)) and pv > 0:
-                    if self.pv_baseline is None:
-                        self.pv_baseline = float(pv)
                     self.pv_min = pv if self.pv_min is None else min(self.pv_min, pv)
                     self.pv_max = pv if self.pv_max is None else max(self.pv_max, pv)
                     self.pv_min_all = pv if self.pv_min_all is None else min(self.pv_min_all, pv)
                     self.pv_max_all = pv if self.pv_max_all is None else max(self.pv_max_all, pv)
+                    if pv > 22.0:  # instruction patron : comptage equity > 22 $
+                        self.pv_gt22_count += 1
                 dd = info.get("drawdown")
                 if isinstance(dd, (int, float)) and np.isfinite(dd):
                     self.dd_max = max(self.dd_max, float(dd))
                     self.dd_max_all = max(self.dd_max_all, float(dd))
-                eto = info.get("executed_trades_opened")
-                if isinstance(eto, (int, float)) and eto > 0:
-                    self.enter_filled_seen = max(self.enter_filled_seen, int(eto))
+                _tr = info.get("termination_reason")
+                if _tr:
+                    self.term_events.append(
+                        (int(self.num_timesteps), str(_tr)))
             for entry in list(self.model.ep_info_buffer)[-64:]:
                 try:
                     er, _ln, _t = entry
@@ -291,6 +367,8 @@ def main() -> int:
                         _am = int(th.argmax(_proba, dim=-1).reshape(-1)[0].item())
                         self.argmax_hist_win[_am] += 1
                         self.argmax_hist_all[_am] += 1
+                        self.argmax_samples.append(
+                            (int(self.num_timesteps), _am))  # fenêtre G2
                         if _am == self.argmax_last:
                             self.argmax_streak += 1
                         else:
@@ -321,59 +399,155 @@ def main() -> int:
                 while hasattr(o, "env") and not hasattr(o, "action_pipeline_counts"):
                     o = o.env  #unwrap Monitor/Monitor → env réel avec compteurs
                 counts = getattr(o, "action_pipeline_counts", {}) or {}
-                m = self.snapshot(int(self.model.num_timesteps), counts,
-                                  time.time() - t0)
+                step = int(self.model.num_timesteps)
+                # ── Drain du registre global des clôtures (G6 / rapport) ──
+                _ct = list(getattr(o, "_closed_trades_global", []) or [])
+                while self.trades_read < len(_ct):
+                    self.trades.append(_ct[self.trades_read])
+                    self.trades_read += 1
+                # ── Cumuls env pour fenêtres glissantes ──
+                enter_cum = int(counts.get("enter_executed", 0))
+                plans_cum = int(getattr(o, "_plan_active_steps_total", 0) or 0)
+                opens_cum = int(getattr(o, "_opens_total", 0) or 0)
+                kill_cum = int(getattr(o, "_kill_count", 0) or 0)
+                life_cum = int(getattr(getattr(o, "portfolio_manager", None),
+                                       "portfolio_lifetime_id", 0) or 0)
+                _pv_base = self.hist[0] if self.hist else None
+                _cur = (step, enter_cum, plans_cum, opens_cum, kill_cum,
+                        life_cum,
+                        self.pv_min if self.pv_min is not None else 1e18,
+                        self.pv_max if self.pv_max is not None else -1e18)
+                self.hist.append(_cur)
+                base = self._window(step)
+                _w_enter = _w_plans = _w_opens = _w_kills = _w_life = 0
+                _w_pvmin, _w_pvmax = 1e18, -1e18
+                if base is not None:
+                    _w_enter = enter_cum - base[1]
+                    _w_plans = plans_cum - base[2]
+                    _w_opens = opens_cum - base[3]
+                    _w_kills = kill_cum - base[4]
+                    _w_life = life_cum - base[5]
+                for _h in list(self.hist):
+                    _w_pvmin = min(_w_pvmin, _h[6])
+                    _w_pvmax = max(_w_pvmax, _h[7])
+                # ── Trades fermés : EV/trade (20k) + holding (G6) + tiers ──
+                _pnls_20k = [t["pnl"] for t in self.trades
+                             if t.get("step", 1 << 60) <= 20000]
+                _durs = [t["duration_h"] for t in self.trades
+                         if t.get("duration_h") is not None]
+                _med_h = float(np.median(_durs)) if _durs else None
+                _frac48 = (float(np.mean([d >= 48.0 for d in _durs]))
+                           if _durs else None)
+                _tier_counts = dict(getattr(o, "_trade_tier_counts", {}) or {})
+                # ── Crêtes d'equity par épisode (instruction n°5) ──
+                _crests = list(getattr(o, "_ep_pv_crests", []) or [])
+                _ep_cur = float(getattr(o, "_ep_pv_max", 0.0) or 0.0)
+                _crest_all = _crests + ([_ep_cur] if _ep_cur > 0 else [])
+                _crest_gt25 = (float(np.mean([c > 25.0 for c in _crest_all]))
+                               if _crest_all else 0.0)
+                _crest_med = (float(np.median(_crest_all))
+                              if _crest_all else None)
+                extra = {
+                    "equity_max": self.pv_max_all,
+                    "n_pv_gt22": int(self.pv_gt22_count),
+                    "ev_per_trade_20k": (float(np.mean(_pnls_20k))
+                                         if _pnls_20k else None),
+                    "trades_closed_n": len(self.trades),
+                    "holding_median_h": _med_h,
+                    "holding_frac_ge_48h": _frac48,
+                    "tier_counts": _tier_counts,
+                    "opens_total": opens_cum,
+                    "plan_active_steps": plans_cum,
+                    "kills": kill_cum, "resets": life_cum,
+                    "ep_crests_median": _crest_med,
+                    "ep_crests_gt25_share": _crest_gt25,
+                    "window_enter": _w_enter, "window_plans": _w_plans,
+                    "window_opens": _w_opens,
+                }
+                m = self.snapshot(step, counts, time.time() - t0, extra)
                 with open(metrics_path, "a") as mf:
                     mf.write(json.dumps(m) + "\n")
                 print(json.dumps(m), flush=True)
                 if m.get("action_pct", {}).get(0, 0) > 99.0:
                     self.n_wait_heavy += 1
-                # ── PORTE ~20k PAS (instruction n°3) ────────────────────
+                # ── PORTES CONTINUES G1–G6 (instructions n°4/n°5) ────────
                 # Une seule porte violée → STOP immédiat + diagnostic.
-                # On ne brûle plus 12 h de CPU sur un run mort.
-                _gate_step = int(self.model.num_timesteps)
-                if _gate_step >= 20000 and not self.gate20k_checked:
-                    self.gate20k_checked = True
-                    _enter_cum = int(m.get("trades_total_env") or 0)
-                    _am_n = sum(self.argmax_hist_all.values())
-                    _am_max = (100.0 * max(self.argmax_hist_all.values()) / _am_n
-                               if _am_n else 0.0)
-                    _pv_mobile = (self.pv_max_all or 0.0) - (self.pv_min_all
-                                 if self.pv_min_all is not None else 1e18) > 1e-6
-                    _fails = []
-                    if _enter_cum == 0 and self.enter_filled_seen == 0:
-                        _fails.append(
-                            f"ENTER exécuté = 0 (router cum={_enter_cum}, "
-                            f"fills info={self.enter_filled_seen})")
-                    if _am_n == 0:
-                        _fails.append("sonde argmax inopérante (0 échantillon)")
-                    elif self.argmax_hist_all.get(2, 0) / max(1, _am_n) > 0.995:
-                        _fails.append(
-                            f"argmax HOLD {100.0*self.argmax_hist_all[2]/_am_n:.2f}%"
-                            f" > 99.5% (hist {self.argmax_hist_all})")
-                    if not _pv_mobile:
-                        _fails.append("equity figée depuis le début")
-                    if self.pv_baseline:
-                        _dd_struct = 1.0 - (self.pv_min_all
-                                            if self.pv_min_all is not None
-                                            else self.pv_baseline) / self.pv_baseline
+                _fails = []
+                # G4 — intégrité mécanisme : min equity ≥ 50 % du capital
+                # config (10,25 $). Ancre = 20,50 $ config, PAS 1re éval.
+                if self.pv_min_all is not None and self.pv_min_all < self.g4_floor:
+                    _fails.append(
+                        f"G4 intégrité: min equity ${self.pv_min_all:.2f} < "
+                        f"plancher ${self.g4_floor:.2f} (50%×capital config "
+                        f"{self.initial_capital:.2f}$) — kill/BANKRUPT "
+                        f"défaillants (dernières terminaisons: "
+                        f"{list(self.term_events)[-6:]})")
+                # kills == resets (porte patron instruction n°4 §1)
+                if base is not None and _w_kills != _w_life:
+                    _fails.append(
+                        f"kills {_w_kills} != resets {_w_life} sur la "
+                        f"fenêtre — ECONOMIC_RESET défaillant")
+                # G1 — ENTER>0 si la fenêtre contient des plans actifs
+                if _w_plans > 0 and _w_enter == 0 and _w_opens == 0:
+                    _am_n_w = len(self.argmax_samples)
+                    _am_hold_w = sum(1 for _, a in self.argmax_samples
+                                     if a == 2) / max(1, _am_n_w)
+                    if _am_n_w and _am_hold_w >= 0.995:
+                        _fails.append("G1: ENTER=0 sur fenêtre avec plans "
+                                      "actifs — HOLD_LOCK (argmax HOLD "
+                                      f"{100*_am_hold_w:.1f}%)")
+                    elif m["action_pct"].get(2, 0) > 99.0:
+                        _fails.append("G1: ENTER=0 sur fenêtre avec plans "
+                                      "actifs — FEE_WALL_CONVERGED "
+                                      "(distribution stochastique HOLD>99%)")
                     else:
-                        _dd_struct = 0.0
-                    if _dd_struct > 0.30:
+                        _fails.append("G1: ENTER=0 sur fenêtre avec plans "
+                                      f"actifs (plans={_w_plans})")
+                # G2 — argmax d'UNE intention <99,5 % (fenêtre), seulement
+                # si la fenêtre contient des plans/positions (marché mort
+                # → WAIT dominant = sain)
+                _am_n_w = len(self.argmax_samples)
+                if _am_n_w and (_w_plans > 0 or _w_opens > 0):
+                    _counts_w = {}
+                    for _, a in self.argmax_samples:
+                        _counts_w[a] = _counts_w.get(a, 0) + 1
+                    _am_max_w = max(_counts_w.values()) / _am_n_w
+                    if _am_max_w > 0.995:
                         _fails.append(
-                            f"drawdown structurel {_dd_struct:.1%} > 30% "
-                            f"(pv_min_all={self.pv_min_all}, baseline={self.pv_baseline})")
-                    if _fails:
-                        raise RuntimeError(
-                            f"GATE20K VIOLÉE à step {_gate_step}: " + " | ".join(_fails))
-                    if _am_max > 99.5:
-                        print(f"[ALERT_ARGMAX] argmax {max(self.argmax_hist_all, key=self.argmax_hist_all.get)}"
-                              f"={_am_max:.2f}% depuis le début — suivi renforcé "
-                              f"(hist {self.argmax_hist_all})", flush=True)
-                    print(f"[GATE20K] PASS step {_gate_step} | enter_cum={_enter_cum} "
-                          f"| argmax_max={_am_max:.2f}% | pv=[{self.pv_min_all}, "
-                          f"{self.pv_max_all}] | dd_struct={_dd_struct:.1%}",
+                            f"G2: argmax {max(_counts_w, key=_counts_w.get)} "
+                            f"= {100*_am_max_w:.2f}% sur fenêtre "
+                            f"(n={_am_n_w}) > 99,5 %")
+                # G3 — equity mobile (fenêtre avec activité)
+                if (_w_plans > 0 or _w_opens > 0) and _w_pvmax <= _w_pvmin:
+                    _fails.append("G3: equity figée sur la fenêtre")
+                # G5 — disque ≥ 2 Go libre
+                try:
+                    _free_gb = shutil.disk_usage(str(out_dir)).free / 2**30
+                    if _free_gb < DISK_MIN_FREE_GB:
+                        _fails.append(f"G5: disque {_free_gb:.2f} Go < 2 Go")
+                except Exception:
+                    pass
+                # G6 — thèse 48h : médiane holding ≥ 24 h ET frac ≥48h > 0
+                if len(_durs) >= G6_MIN_TRADES:
+                    if _med_h < G6_MIN_MEDIAN_H or not _frac48:
+                        _fails.append(
+                            f"G6 thèse: holding médian {_med_h:.1f} h "
+                            f"(≥24h requis), frac ≥48h {_frac48:.1%} — "
+                            f"le churn est revenu ({len(_durs)} trades)")
+                elif len(_durs):
+                    print(f"[G6] accumulation {len(_durs)}/{G6_MIN_TRADES} "
+                          f"trades fermés — porte non applicable encore",
                           flush=True)
+                if _fails:
+                    self.gate_fails += 1
+                    raise RuntimeError(
+                        f"PORTES VIOLÉES à step {step} (G1–G6, instruction "
+                        f"n°4): " + " | ".join(_fails))
+                print(f"[GATES] PASS step {step} | enter_w={_w_enter} "
+                      f"opens={_w_opens} plans_w={_w_plans} "
+                      f"pv=[{self.pv_min_all}, {self.pv_max_all}] "
+                      f"| equity_max={self.pv_max_all} | trades={len(self.trades)}",
+                      flush=True)
                 self.reset()
                 self.next_eval += self.eval_every
             if self.num_timesteps >= self.next_ckpt:
@@ -418,7 +592,8 @@ def main() -> int:
                 "ou constante) — l'entraînement est REFUSÉ : ne pas présenter "
                 "un 500k sans branchement comme celui qui est demandé")
 
-        cb = TrainMetrics(args.eval_every, args.ckpt_every)
+        cb = TrainMetrics(args.eval_every, args.ckpt_every,
+                          initial_capital=_read_initial_capital())
         model = None
         if args.resume:
             prior = sorted(out_dir.glob("ppo500k_step_*.zip"),
@@ -434,6 +609,9 @@ def main() -> int:
         report["hyperparams"] = {
             "ent_coef": args.ent_coef,
             "capital_tiers_sizing": bool(args.capital_tiers_sizing),
+            "thesis_48h": bool(args.thesis_48h),
+            "gates": "G1 ENTER>0(10k+plans) G2 argmax<99,5% G3 equity mobile "
+                     "G4 integrite 50%(10.25$) G5 disque 2Go G6 holding 48h",
             "lr": args.lr, "n_steps": args.n_steps, "batch_size": args.batch_size,
             "sizing_formula": "N = min(risk_per_trade_pct*equity/sl_pct, "
                               "max_position_size_pct*equity) — ENGAGÉ≠RISQUÉ",
