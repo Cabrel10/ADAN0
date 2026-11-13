@@ -295,6 +295,9 @@ def main() -> int:
             # Fenêtre glissante : (step, enter_cum, plans_cum, opens_cum,
             # kill_cum, life_cum, pv_min, pv_max)
             self.hist = deque()
+            # Instr. n°9 : snapshots sélectivité (fenêtre = cum − snapshot).
+            self._sel_base_hist = None
+            self._sel_base_open = None
             self.trades_read = 0            # drain de _closed_trades_global
             self.trades = []                # dicts duration_h/reason/pnl/tier/step
             self.term_events = deque(maxlen=200)  # (step, termination_reason)
@@ -541,6 +544,57 @@ def main() -> int:
                         _evq[_nm] = {"n": len(_sel),
                                      "ev": (float(np.mean(_sel))
                                             if _sel else None)}
+                # ── INSTR. n°9 : SÉLECTIVITÉ — les entrées se concentrent-
+                # elles sur les plans à haut p_tp ? Bornes de quartiles
+                # gélées sur la POPULATION TRAIN (env) ; lift_q4 = part des
+                # entrées (opens) en q4 ÷ part des plans ACTIFS en q4
+                # (> 1 = gradient de sélection naissant ; ≈ 1 = entrées non
+                # discriminantes ; le silence trivial est exclu par G1).
+                _hist = getattr(o, "_plan_active_ptp_hist", None) or {}
+                _obq = getattr(o, "_opened_by_quartile_cum", None) or {}
+                _edges = getattr(o, "_plan_ptp_quartile_edges", None)
+                _sel = {"entered_by_quartile": None, "lift_q4": None,
+                        "p_tp_median_entered": None, "n_entered": 0}
+                if _edges and _hist and _obq:
+                    _a_tot = sum(_hist.values()) or 1
+                    _o_tot = sum(_obq.values())
+                    _ha = self._sel_base_hist or {"q1": 0, "q2": 0,
+                                                  "q3": 0, "q4": 0}
+                    _oa = self._sel_base_open or {"q1": 0, "q2": 0,
+                                                  "q3": 0, "q4": 0}
+                    _wa = {k: max(0, _hist.get(k, 0) - _ha.get(k, 0))
+                           for k in ("q1", "q2", "q3", "q4")}
+                    _wo = {k: max(0, _obq.get(k, 0) - _oa.get(k, 0))
+                           for k in ("q1", "q2", "q3", "q4")}
+                    _wa_tot = sum(_wa.values()) or 1
+                    _wo_tot = sum(_wo.values())
+                    _shares = {k: round(_wo[k] / _wo_tot, 4)
+                               if _wo_tot else None
+                               for k in ("q1", "q2", "q3", "q4")}
+                    _lift_q4 = None
+                    if _wo_tot and _wa.get("q4", 0) > 0:
+                        _lift_q4 = round(
+                            (_wo["q4"] / _wo_tot)
+                            / (_wa["q4"] / _wa_tot), 4)
+                    _w_cl = [t.get("p_tp_first") for t in self.trades
+                             if t.get("step", 0) > (base[0] if base else 0)
+                             and t.get("p_tp_first") is not None]
+                    _sel = {
+                        "entered_by_quartile": _shares,
+                        "entered_by_quartile_n": _wo,
+                        "active_by_quartile_n": _wa,
+                        "lift_q4": _lift_q4,
+                        "p_tp_median_entered": (
+                            float(np.median(_w_cl)) if _w_cl else None),
+                        "n_entered": _wo_tot,
+                        "p_tp_quartile_edges": [round(float(e), 6)
+                                                for e in _edges],
+                    }
+                    self._sel_base_hist = dict(_hist)
+                    self._sel_base_open = dict(_obq)
+                elif not hasattr(self, "_sel_base_hist"):
+                    self._sel_base_hist = dict(_hist) or None
+                    self._sel_base_open = dict(_obq) or None
                 # ── Classification G6 v3 (instr. n°8) — règle ÉCRITE AVANT
                 # le run, AVANT l'écriture JSONL pour que la ligne porte le
                 # flag même si la porte tire ensuite.
@@ -649,6 +703,9 @@ def main() -> int:
                     "ep_crests_gt25_share": _crest_gt25,
                     "window_enter": _w_enter, "window_plans": _w_plans,
                     "window_opens": _w_opens,
+                    # Instr. n°9 : sélectivité (lift_q4 vs quartiles
+                    # POPULATION gélés ; entered_by_quartile par fenêtre).
+                    "selectivity": _sel,
                 }
                 m = self.snapshot(step, counts, time.time() - t0, extra)
                 with open(metrics_path, "a") as mf:
