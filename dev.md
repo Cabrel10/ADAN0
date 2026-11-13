@@ -1746,3 +1746,55 @@ les DEUX médianes présentes ; ent_coef décroissant visible ; s1 non constante
 - **Fix requis avant toute relance** : le PM doit respecter
   `plan_window_thesis` (passer la fenêtre effective au force-close PM) ;
   re-smoke de qualification ensuite ; relance sur arbitrage patron.
+
+## 18. Instruction n°8 — correctifs fusible PM + sonde G6 v3 (run NEUF préparé)
+
+### Inventaire EXHAUSTIF des sites de force-close (livrable patron)
+| # | Site | Plafond | Statut |
+|---|---|---|---|
+| 1 | `portfolio_manager.py` ~1300 (check per-step) | `duration_tracking.5m = 50` | **LE BUG** → corrigé : plafond transmis à l'ouverture prime |
+| 2 | `multi_asset_chunked_env.py` ~8126 « PROFILE-AWARE KILL SWITCH » | thèse→576 ; sinon 20/50/200/500 par profil | thèse-aware, aligné (frontière `>=`) |
+| 3 | env 3198 `should_force_close_chunk` | fin de CHUNK (non temporel) : garde gagnants +2 %, ferme pertes unrealized >10 % | mécanisme différent, inchangé |
+| 4 | env 2737/4043 `finalize_open_positions("EPISODE_END")` | fin d'épisode/chunk | contrat, inchangé |
+| 5 | env 8574 `_should_force_close_timeframe` | — | **code mort** (jamais appelée) |
+| 6 | PM 940 DBE hunt duration | `max_duration × rh_factor` | télémétrie, pas une clôture |
+| 7 | DRAWDOWN_KILL (PM `economic_reset`) | drawdown −50 % | contrat (exclu par le patron) |
+| — | SL / TP / EXIT volontaire | prix | inchangés, actifs |
+
+### Correctif 1 — source de vérité UNIQUE (commit `26945f3`)
+- `Position.max_duration_steps` : fixé À L'OUVERTURE par l'env via
+  `_effective_max_duration_steps()` (= 576 en thèse, None en historique),
+  transmis aux DEUX sites d'ouverture (8448 chemin thèse, 7489 force-trade) ;
+- Check PM : le plafond transmis PRIME ; la config `duration_tracking` ne
+  s'applique qu'aux positions ouvertes sans plafond (mode historique) ;
+- Frontière `>=` alignée sur les DEUX sites (PM + env 8126) : à 576 pas
+  écoulés la position est hors fenêtre plan (576 barres = open..open+575)
+  → fermeture. Dérogation à l'ancien `>` stricte (fermait à 577), actée :
+  sémantique contractuelle « 576 écoulés → MAX_DURATION » du patron.
+
+### Correctif 2 — sonde G6 v3 (commit `bc1e3e6`)
+- ARGMAX DUR + censure à droite : observé = premier EXIT argmax dans
+  [open, close) ; aucun EXIT argmax → trade CENSURÉ (jamais la durée
+  échantillonnée empruntée — défaut v2 corrigé) ;
+- Champs JSONL : `holding_argmax_median_h` (observés seuls, None si 0),
+  `holding_argmax_observed_n`, `holding_argmax_censored_n`,
+  `max_hold_effective_steps` (détecteur de régression) ;
+- Bannière au démarrage : `[INSTR8] BANNIÈRE: thesis_48h=… |
+  max_hold_effective_steps=…` ;
+- G6 v3 (règle ÉCRITE avant le run) :
+  - `ENV_HORIZON_INVALID` si cap effectif ≠ 576 en mode thèse (alerte,
+    jamais un stop — les tests T1/T2 l'attrapent avant lancement) ;
+  - `INSUFFICIENT_SAMPLE` < 20 trades fermés ;
+  - `POLICY_CHURN` : les DEUX politiques sortent tôt (env offrant 48 h) ;
+  - `ENTROPY_CHURN` : échantillonnée tôt, déterministe conserve (argmax
+    observé ≥ 24 h OU 100 % censurée = jamais d'EXIT argmax) ;
+  - 100k = ALERTE seulement (FEE_WALL_CHURN échantillonné < 20 pas ;
+    argmax < 12 pas ET zéro TP/SL sur le dernier tiers) ;
+  - 250k = BLOQUANTE (médiane argmax < 50 pas) ;
+  - 500k = lecture finale (aucun stop).
+
+### Correctif 3 — tests T1/T2 (7 nouveaux, 27/27 verts avec l'existant)
+T1 : 49/50/575 toujours ouverte ; 576 → MaxDuration ; TP avant 576 → TP ;
+SL avant 576 → SL ; mode historique → fusible 50 préservé.
+T2 : helper env (thèse=576 / historique=None) ; position porte le plafond.
+Ces tests AURAIENT attrapé le bug du 12 nov.
