@@ -1798,3 +1798,18 @@ T1 : 49/50/575 toujours ouverte ; 576 → MaxDuration ; TP avant 576 → TP ;
 SL avant 576 → SL ; mode historique → fusible 50 préservé.
 T2 : helper env (thèse=576 / historique=None) ; position porte le plafond.
 Ces tests AURAIENT attrapé le bug du 12 nov.
+
+### Replay de preuve point 3 (ckpt 50k, env corrigé, thèse ON) — RÉSULTAT PARTIEL
+- 4 000 pas greedy déterministes, processus neuf : 9 clôtures ;
+- holding médian **28,0 h** (>> 50 pas = 4,17 h exigés ✓) ; p90 47,92 h ;
+- 55,6 % ≥ 24 h ✓ ; répartition : 2 MaxDuration / 4 SL / 3 TP / 0 EXIT ✓ ;
+- **MAIS `frac_ge_48h = 0.0`** : les 2 MaxDuration ferment à **47,9167 h
+  (575 barres de marché)** au lieu de 48,0 h — le critère littéral du
+  patron n'est PAS satisfait ;
+- Cause sous investigation (diagnostic off-by-one en cours) : le PM ferme à
+  durée-step 576 (log « durée: 576 ») mais l'horodatage de la position
+  (`opened_at`) et la barre de clôture sont décalés d'une barre de marché —
+  l'ouverture s'exécute au fill (barre suivante, FILLED_AT_NEXT_OPEN)
+  alors que le pas compté est celui de la décision ;
+- Statut : NE PAS RELANCER le 500k avant résolution — le patron exige
+  « preuve MaxDuration à 48,0 h ».
