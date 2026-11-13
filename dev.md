@@ -1813,3 +1813,22 @@ Ces tests AURAIENT attrapé le bug du 12 nov.
   alors que le pas compté est celui de la décision ;
 - Statut : NE PAS RELANCER le 500k avant résolution — le patron exige
   « preuve MaxDuration à 48,0 h ».
+
+### Off-by-one 47,92 h vs 48,0 h — RÉSOLU (trace + fix, commit worktree `da5fb54`)
+- **Trace instrumenté** (monkey-patch `close_position`, replay ckpt 50k) :
+  MaxDuration open_step 282 → close 858 ; `opened_at` = 2021-10-07 **11:40**
+  = ts(barre 283) = barre de FILL (T+1) ; `ts_arg`/`closed_at` = 10-09 11:35
+  = ts(282) + 576 barres exactement. Décomposition (a) confirmée.
+- **Lecture** : le PM ferme à exactement 576 pas écoulés (858−282) — le
+  pas de décision T est l'ancrage du pas, mais `opened_at` est ancré à la
+  barre de fill (T+1, FILLED_AT_NEXT_OPEN). Le contrat plan est
+  [decision_open_ts, +576 barres) → la clôture est EXACTEMENT la fin de
+  fenêtre contractuelle ; seule la durée MESURÉE du receipt était décalée
+  d'une barre (575 barres = 47,9167 h), d'où frac_ge_48h = 0.0.
+- **Fix** : `Position.decision_ts` transmis à l'ouverture (env site thèse :
+  `decision_timestamp = ts fill − 300 s`, barres 5m uniformes crypto 24/7) ;
+  receipt : `duration_seconds` = closed_at − decision_ts, champs
+  `duration_anchor` ("decision_open_ts"|"fill") + `filled_at` pour l'audit.
+  Le check MaxDuration (pas) reste inchangé — déjà exact à 576.
+- **T3** : timeout plein = 48,0 h EXACT (172 800 s). Suite : 8/8 verts,
+  non-régression 28/28 (`da5fb54`).
