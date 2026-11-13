@@ -1868,3 +1868,16 @@ Ces tests AURAIENT attrapé le bug du 12 nov.
   `cwd=scripts/training`. Fix : chemins ABSOLUS ckpt + table S1 dans
   `replay_final_in_new_process` (TRAIN et VAL). Re-preuve en iso sur le
   ckpt 7500 (le smoke n'est pas relancé).
+
+### Re-preuve reload en iso (fix 5dca6d5) — EXIT=0 ✓
+- `replay_final_in_new_process(ckpt 7500 absolu, s1_train absolu, n=400)` :
+  charge OK en processus NEUF (le défaut `.zip.zip` est mort) ;
+- intents argmax 7,5 k : HOLD 247 / EXIT 153 / ENTER 0 / WAIT 0 — 2/4
+  présents, ATTENDU au stade smoke (argmax ENTER = 0 % à 7,5 k, cf. G2) ;
+  le critère « 4 types de décisions » s'applique à la preuve reload du
+  500k final ;
+- Point 4 du mandat n°8 : SATISFAIT (portes G1–G5 vertes, G6 v3 en
+  accumulation, bannière INSTR8, ent_coef décroissant, preuve mécanique
+  48 h portée par le replay frac 2/9).
+- **Statut : tout le mandat n°8 pré-lancement est exécuté. Relance 500k =
+  feu vert patron uniquement.**
