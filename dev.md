@@ -1832,3 +1832,17 @@ Ces tests AURAIENT attrapé le bug du 12 nov.
   Le check MaxDuration (pas) reste inchangé — déjà exact à 576.
 - **T3** : timeout plein = 48,0 h EXACT (172 800 s). Suite : 8/8 verts,
   non-régression 28/28 (`da5fb54`).
+
+### Replay de preuve point 3 — FINAL (env corrigé + ancre décision) ✓ CRITÈRE SATISFAIT
+- Artefact : `/tmp/opencode/greedy_replay_50k_final.json` (+ .err), ckpt
+  `models/ppo500k_s1729_v2_final/ppo500k_step_50000.zip`, 4 000 pas greedy
+  déterministes, processus neuf, thèse ON ;
+- **holding médian 28,08 h** (>> 50 pas = 4,17 h ✓) ; p90 = **48,0 h** ;
+- **frac_ge_48h = 0,2222 (2/9) > 0** ✓ — les 2 MaxDuration ferment à
+  48,0 h EXACT (log « durée: 576 », ancre decision_open_ts) ;
+- 55,6 % ≥ 24 h ; répartition : **2 MaxDuration / 4 SL / 3 TP / 0 EXIT** ✓
+  (EXIT volontaire argmax = 0 : la politique déterministe tient tout ce
+  que l'env permet) ;
+- q4 −0,556 R (n=3) / q1 +0,59 R (n=2) : effectifs minuscules — signal
+  exploratoire SEULEMENT, aucune conclusion (règle patron).
+- Point 3 du mandat n°8 : SATISFAIT. Relance 500k = décision du patron.
