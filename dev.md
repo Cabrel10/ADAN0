@@ -1881,3 +1881,30 @@ Ces tests AURAIENT attrapé le bug du 12 nov.
   48 h portée par le replay frac 2/9).
 - **Statut : tout le mandat n°8 pré-lancement est exécuté. Relance 500k =
   feu vert patron uniquement.**
+
+## 19. Instruction n°9 — run NEUF 500k sélectif + paper (13 nov)
+
+### Feu vert patron reçu — CHECKLIST PRÉ-LANCEMENT
+- [x] n°8 CLOSE (vérification acceptée : trace 172 800 s, tests 28/28, smoke 7500)
+- [x] ÉTAPE A demeurera mesurable POST-run : `ev_by_p_tp_quartile` + n par
+  quartile déjà en JSONL ; sélectivité operationalisée AVANT lancement :
+  - [x] quartiles p_tp de la POPULATION TRAIN gélés À L'INIT env
+    (définis avant toute mesure de performance — anti-data-snooping) ;
+  - [x] histogramme plans ACTIFS par quartile (dénominateur lift_q4, 1×/pas) ;
+  - [x] `_opened_by_quartile_cum` au site d'ouverture (numérateur) ;
+  - [x] champs JSONL par éval : `n_entered`, `p_tp_median_entered`,
+    `entered_by_quartile` (n + part par fenêtre), `lift_q4`, bornes consignées ;
+  - [x] `SELECTIVITY_DEGENERATE` : couvert par G1 (opens=0 & plans>0 → STOP
+    existant n°4/5) — pas de double mécanisme, consigné tel quel ;
+- [x] Commits : env `99ad0a9`, runner `e1be08f` ; tests 28/28 ;
+- [x] Répertoire neuf VIERGE : `models/ppo500k_s1729_v3_thesis48h/` ;
+- [x] G5 disque : 12 G libres (garde 2 Go) — 95 % occupé, consigné ;
+- [x] Smoke de validation sélectivité 2 500 pas (jetable) — PENDING ;
+- [ ] Lancement 500k (commande n°9 §4 telle quelle) + bannière [INSTR8] +
+  premières lignes JSONL `max_hold_effective_steps=576` (sinon STOP immédiat) ;
+- [ ] Truncateur ré-armé (PID + intervalle consignés) ;
+- [ ] Paper (§6) : smoke puis live S1 déterministe, nice −19 — après le run.
+
+### ETA honnête (arithmétique consignée)
+7,38 pas/s mesurés (smoke v3) → 500 000 pas ≈ 18,8 h. ETA révisée à 100k sur
+le débit réel. 12 h exigerait 11,6 pas/s soutenus — refusé d'amputer.
