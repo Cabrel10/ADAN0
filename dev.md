@@ -1846,3 +1846,25 @@ Ces tests AURAIENT attrapé le bug du 12 nov.
 - q4 −0,556 R (n=3) / q1 +0,59 R (n=2) : effectifs minuscules — signal
   exploratoire SEULEMENT, aucune conclusion (règle patron).
 - Point 3 du mandat n°8 : SATISFAIT. Relance 500k = décision du patron.
+
+### Re-smoke v3 (instr. n°8 point 4) — 13 nov, EXIT=0, portes vertes
+- Répertoire NEUF `models/ppo7k5_s1729_v3_resmoke/`, 7 500 pas, miroir
+  smoke #2, bannière `[INSTR8] BANNIÈRE: thesis_48h=True |
+  max_hold_effective_steps=576 (48h OK)` ;
+- G1 : ENTER 798 / opens 541 / plans 4 997/5 000 ✓ ; G2 : argmax 88 % WAIT
+  / 6 % HOLD / 6 % EXIT, sonde 0 erreur ✓ ; G3 : equity 12,24 → 21,39 $ ✓ ;
+  G4 : min 12,18 $ ≥ 10,25 $ ; kills 4 == resets 4 ✓ ; G5 ✓ ;
+- G6 : accumulation (flag null) — DEUX médianes présentes (échantillonnée
+  0,50 h / argmax 0,21→0,25 h à politique quasi aléatoire) ; sonde v3 :
+  23 observés / 516 censurés à 7 500 (censure à droite fonctionne) ;
+- ent_coef_effective 0,0073 → 0,0047 → 0,002 (décroissance visible) ✓ ;
+- s1_obs_non_constant true ✓ ; `max_hold_effective_steps = 576` dans les
+  3 lignes JSONL (détecteur de régression) ✓ ;
+- holding_frac_ge_48h = 0.0 — NORMAL à 7 500 pas (~540 trades, aucun n'a
+  atteint 576 barres : (1−0,03)^576 ≈ 10⁻⁸) ; la preuve 48 h = replay
+  (frac 2/9, livrée au patron), pas le smoke ;
+- **Défaut trouvé + corrigé** : preuve de reload finale échouée
+  (FileNotFoundError `.zip.zip`) — chemin relatif + sous-processus
+  `cwd=scripts/training`. Fix : chemins ABSOLUS ckpt + table S1 dans
+  `replay_final_in_new_process` (TRAIN et VAL). Re-preuve en iso sur le
+  ckpt 7500 (le smoke n'est pas relancé).

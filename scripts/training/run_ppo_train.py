@@ -853,8 +853,14 @@ def main() -> int:
 
     if not args.skip_reload_proof:
         try:
-            final_zip = str(out_dir / f"ppo500k_step_{done_t}.zip")
-            proof = replay_final_in_new_process(final_zip, s1_path, n=400,
+            # Fix 13 nov (re-smoke v3) : chemin ABSOLU obligatoire — le
+            # sous-processus de preuve tourne avec cwd=scripts/training ;
+            # un chemin relatif y est introuvable et SB3 rajoute '.zip'
+            # (FileNotFoundError '....zip.zip', preuve reload faussement
+            # échouée). Même traitement pour la table S1.
+            final_zip = str((out_dir / f"ppo500k_step_{done_t}.zip").resolve())
+            s1_abs = str(Path(s1_path).resolve()) if s1_path else s1_path
+            proof = replay_final_in_new_process(final_zip, s1_abs, n=400,
                                                 seed=args.seed)
             report["reload_proof"] = {
                 "intent_counts": proof.get("intent_counts"),
@@ -877,8 +883,8 @@ def main() -> int:
                        else None)
             if _val_s1:
                 _vp = replay_final_in_new_process(
-                    final_zip, _val_s1, n=400, seed=args.seed,
-                    split="val")
+                    final_zip, str(Path(_val_s1).resolve()), n=400,
+                    seed=args.seed, split="val")
                 report["val_eval"] = {
                     "s1_scores_path": _val_s1,
                     "split": "val",
