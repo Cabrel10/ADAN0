@@ -239,11 +239,14 @@ def main() -> int:
     G4_FLOOR = 0.50 * INITIAL_CAPITAL   # 10.25 $ — inatteignable si kill
     # −40 % + BANKRUPT 11.50 $ fonctionnent (calibrage consigné dev.md §14).
     GATE_WINDOW = 10000
-    G6_MIN_TRADES = 20
-    G6_MIN_MEDIAN_H = 24.0
-    # G6 ne tire qu'une fois la politique en apprentissage réel (calibrage
-    # smoke 12 nov : politique aléatoire = churn d'exploration, env conforme).
-    G6_ACTIVE_FROM = 100_000
+    # ── G6 v3 (instr. n°8) — règle ÉCRITE AVANT le run ──────────────────
+    G6_MIN_TRADES = 20          # sous ce compte : INSUFFICIENT_SAMPLE
+    G6_ALERT_FROM = 100_000     # 100k : ALERTE seulement (jamais de stop)
+    G6_BLOCK_FROM = 250_000     # 250k : BLOQUANTE (argmax < 50 pas)
+    G6_BLOCK_ARGMAX_STEPS = 50  # médiane argmax < 50 pas → échec de thèse
+    G6_ALERT_ARGMAX_STEPS = 12  # alerte 100k : argmax < 12 pas ET 0 TP/SL
+    FEE_WALL_ALERT_STEPS = 20   # critère patron : échantillonné < 20 pas
+    THESIS_HORIZON_STEPS = 576  # 48 h — la fenêtre contractuelle
     DISK_MIN_FREE_GB = 2.0
 
     class TrainMetrics(BaseCallback):
@@ -491,7 +494,16 @@ def main() -> int:
                                         dtype=np.int64)
                 except Exception:
                     _am_steps = _am_ints = None
-                _amdurs = []
+                # INSTR. N°8 — sonde G6 v3 : ARGMAX DUR, censure à droite.
+                #   Observé    : EXIT argmax pendant [open, close) → durée
+                #                = premier EXIT argmax − open.
+                #   Censuré    : aucun EXIT argmax dans la fenêtre → la
+                #                durée vaut AU MOINS (close − open) — on ne
+                #                l'emprunte JAMAIS à la clôture échantillonnée
+                #                (défaut v2 corrigé) ; elle alimente
+                #                holding_argmax_censored_n seulement.
+                _amdurs = []          # durées OBSERVÉES (EXIT argmax)
+                _am_cens = 0          # trades censurés à droite
                 if _am_steps is not None and _am_steps.size:
                     for t in self.trades:
                         _os_, _cs_ = t.get("open_step"), t.get("step")
@@ -506,7 +518,7 @@ def main() -> int:
                                 (int(_am_steps[_lo + int(_idx[0])]) - _os_)
                                 * 5.0 / 60.0)
                         else:
-                            _amdurs.append((_cs_ - _os_) * 5.0 / 60.0)
+                            _am_cens += 1
                 _am_med_h = float(np.median(_amdurs)) if _amdurs else None
                 # ── EV par quartile de p_tp (patron : le seul graphique
                 # qui compte — la politique apprend-elle à n'entrer que
@@ -529,17 +541,82 @@ def main() -> int:
                         _evq[_nm] = {"n": len(_sel),
                                      "ev": (float(np.mean(_sel))
                                             if _sel else None)}
-                # ── Classification G6 (instr. n°6 §2b) — AVANT l'écriture
-                # JSONL pour que la ligne d'éval porte le flag même si la
-                # porte tire ensuite.
+                # ── Classification G6 v3 (instr. n°8) — règle ÉCRITE AVANT
+                # le run, AVANT l'écriture JSONL pour que la ligne porte le
+                # flag même si la porte tire ensuite.
+                #   ENV_HORIZON_INVALID : cap effectif != 576 en mode thèse
+                #     (détecteur de régression — le fusible PM est revenu) ;
+                #   INSUFFICIENT_SAMPLE : < G6_MIN_TRADES trades fermés ;
+                #   POLICY_CHURN  : les DEUX politiques sortent tôt alors
+                #     que l'env offre réellement les 48 h ;
+                #   ENTROPY_CHURN : l'échantillonnée sort tôt, la
+                #     déterministe conserve (argmax dur observé ≥ 24 h OU
+                #     censuré = jamais d'EXIT argmax) ;
+                # Chronologie : 100k ALERTE seulement (FEE_WALL_CHURN
+                # échantillonné < 20 pas ; argmax < 12 pas ET zéro TP/SL
+                # sur le dernier tiers) ; 250k BLOQUANTE (argmax < 50 pas) ;
+                # 500k lecture finale. Aucun stop à 100k ni à 500k.
                 _g6_flag = None
-                if len(_durs) >= G6_MIN_TRADES and step >= G6_ACTIVE_FROM:
-                    _churn = (_med_h < G6_MIN_MEDIAN_H or not _frac48)
-                    if _churn and (_am_med_h is not None
-                                   and _am_med_h < G6_MIN_MEDIAN_H):
+                _mh_eff = None
+                try:
+                    _mh_eff = o._effective_max_duration_steps()
+                except Exception:
+                    _mh_eff = None
+                if args.thesis_48h and _mh_eff != THESIS_HORIZON_STEPS:
+                    _g6_flag = "ENV_HORIZON_INVALID"
+                    print(f"[G6] ENV_HORIZON_INVALID step {step}: cap "
+                          f"effectif {_mh_eff} != {THESIS_HORIZON_STEPS} "
+                          f"en mode thèse — horizon contractuel non offert, "
+                          f"G6 non évaluable (régression fusible PM ?)",
+                          flush=True)
+                elif len(_durs) < G6_MIN_TRADES:
+                    _g6_flag = "INSUFFICIENT_SAMPLE"
+                elif step >= G6_ALERT_FROM:
+                    _steps_per_h = 12.0
+                    _med_steps = (_med_h * _steps_per_h) if _med_h is not None else None
+                    _am_steps_med = (_am_med_h * _steps_per_h) if _am_med_h is not None else None
+                    _greedy_patient = (
+                        _am_med_h is None            # 100 % censuré : jamais d'EXIT argmax
+                        or _am_med_h >= 24.0)
+                    _sampled_early = _med_h is not None and _med_h < 24.0
+                    if _sampled_early and not _greedy_patient:
                         _g6_flag = "POLICY_CHURN"
-                    elif _churn:
+                    elif _sampled_early and _greedy_patient:
                         _g6_flag = "ENTROPY_CHURN"
+                    # ── 250k : BLOQUANTE ──
+                    if step >= G6_BLOCK_FROM and not _greedy_patient and (
+                            _am_steps_med is None
+                            or _am_steps_med < G6_BLOCK_ARGMAX_STEPS):
+                        _fails.append(
+                            f"G6 v3 250k BLOQUANT: médiane argmax "
+                            f"{_am_med_h if _am_med_h is not None else 'n/a'} h "
+                            f"(< {G6_BLOCK_ARGMAX_STEPS} pas) — la politique "
+                            f"déterministe sort trop tôt: échec de thèse "
+                            f"48h (diagnostic: reward MTM, coût de sortie, "
+                            f"sélection des entrées)")
+                    # ── 100k : ALERTE seulement ──
+                    if step < G6_BLOCK_FROM:
+                        if (_med_steps is not None
+                                and _med_steps < FEE_WALL_ALERT_STEPS):
+                            print(f"[G6] FEE_WALL_CHURN (alerte) step {step}: "
+                                  f"médiane échantillonnée {_med_steps:.0f} "
+                                  f"pas < {FEE_WALL_ALERT_STEPS} — churn "
+                                  f"d'exécution sous frais (argmax: "
+                                  f"{_am_med_h if _am_med_h is not None else 'censuré'} h)",
+                                  flush=True)
+                        _n3 = max(1, len(self.trades) // 3)
+                        _tpsl_last3 = sum(
+                            1 for t in self.trades[-_n3:]
+                            if t.get("reason") in ("take_profit", "stop_loss"))
+                        if (_am_steps_med is not None
+                                and _am_steps_med < G6_ALERT_ARGMAX_STEPS
+                                and _tpsl_last3 == 0):
+                            print(f"[G6] ALERTE 100k step {step}: argmax "
+                                  f"{_am_steps_med:.0f} pas < "
+                                  f"{G6_ALERT_ARGMAX_STEPS} ET zéro TP/SL "
+                                  f"sur le dernier tiers ({len(self.trades)} "
+                                  f"trades) — pas de stop (instr. n°8)",
+                                  flush=True)
                 # ── Crêtes d'equity par épisode (instruction n°5) ──
                 _crests = list(getattr(o, "_ep_pv_crests", []) or [])
                 _ep_cur = float(getattr(o, "_ep_pv_max", 0.0) or 0.0)
@@ -557,6 +634,9 @@ def main() -> int:
                     "holding_median_h": _med_h,
                     "holding_frac_ge_48h": _frac48,
                     "holding_argmax_median_h": _am_med_h,
+                    "holding_argmax_observed_n": len(_amdurs),
+                    "holding_argmax_censored_n": _am_cens,
+                    "max_hold_effective_steps": _mh_eff,
                     "g6_flag": _g6_flag,
                     "ent_coef_effective": float(
                         getattr(self.model, "ent_coef", self.ent0)),
@@ -633,24 +713,19 @@ def main() -> int:
                         _fails.append(f"G5: disque {_free_gb:.2f} Go < 2 Go")
                 except Exception:
                     pass
-                # G6 — consommé depuis la classification (voir plus haut) :
-                #   POLICY_CHURN → STOP ; ENTROPY_CHURN → flag, PAS de stop.
-                if _g6_flag == "POLICY_CHURN":
-                    _fails.append(
-                        f"G6 POLICY_CHURN: holding échantillonné "
-                        f"{_med_h:.1f} h ET argmax {_am_med_h:.1f} h "
-                        f"< 24 h, frac ≥48h {_frac48:.1%} "
-                        f"({len(_durs)} trades) — la politique apprend "
-                        f"le mauvais jeu (diagnostic: reward MTM, "
-                        f"coût de sortie, sélection des entrées)")
-                elif _g6_flag == "ENTROPY_CHURN":
-                    print(f"[G6] ENTROPY_CHURN step {step}: échantillonné "
-                          f"{_med_h:.1f} h < 24 h MAIS argmax "
-                          f"{_am_med_h:.1f} h ≥ 24 h — patience gourmande "
-                          f"réelle, churn d'échantillonnage entropique "
-                          f"(ent_coef) — PAS de stop, arbitrage patron",
+                # G6 v3 — CONSOMMATION (instr. n°8) : les stops viennent du
+                # bloc de classification (250k bloquant) ; POLICY_CHURN et
+                # ENTROPY_CHURN sont des FLAGS (consignés JSONL), jamais un
+                # stop à 100k/500k. Aucun repli v2 (stop à 100k = faux
+                # positif structurel, acté dev.md §17).
+                if _g6_flag in ("POLICY_CHURN", "ENTROPY_CHURN"):
+                    print(f"[G6] {_g6_flag} step {step}: échantillonné "
+                          f"{_med_h:.1f} h | argmax "
+                          f"{_am_med_h if _am_med_h is not None else 'censuré'} "
+                          f"h ({_am_cens} censurés) — flag JSONL, "
+                          f"{'STOP uniquement si ≥250k bloquant' if step < G6_BLOCK_FROM else 'lecture finale'}",
                           flush=True)
-                elif len(_durs):
+                elif _g6_flag == "INSUFFICIENT_SAMPLE" and len(_durs):
                     print(f"[G6] accumulation {len(_durs)}/{G6_MIN_TRADES} "
                           f"trades fermés — porte non applicable encore",
                           flush=True)
@@ -684,6 +759,17 @@ def main() -> int:
         torch.set_num_threads(int(os.environ.get("ADAN_PPO_TORCH_THREADS", "4")))
         base_env = build_env(s1_path)
         env = Monitor(base_env, str(out_dir))
+
+        # BANNIÈRE INSTR. N°8 — source de vérité du plafond de holding,
+        # imprimée et consignée au démarrage (détecteur de régression).
+        try:
+            _mh = base_env._effective_max_duration_steps()
+        except Exception:
+            _mh = None
+        print(f"[INSTR8] BANNIÈRE: thesis_48h={bool(args.thesis_48h)} | "
+              f"max_hold_effective_steps={_mh} "
+              f"({'48h OK' if _mh == THESIS_HORIZON_STEPS else ('historique (non-thèse)' if _mh is None else '!!! RÉGRESSION FUSIBLE PM !!!')})",
+              flush=True)
 
         # PREUVE branchement System One : clé obs présente + série non constante
         report["s1_obs_key_present"] = "s1_plan_scores" in env.observation_space.spaces
