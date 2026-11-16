@@ -1908,3 +1908,51 @@ Ces tests AURAIENT attrapé le bug du 12 nov.
 ### ETA honnête (arithmétique consignée)
 7,38 pas/s mesurés (smoke v3) → 500 000 pas ≈ 18,8 h. ETA révisée à 100k sur
 le débit réel. 12 h exigerait 11,6 pas/s soutenus — refusé d'amputer.
+
+## 20. STOP du run v3 à 55 000 pas — G2 verrou argmax (13 nov 14:28 UTC)
+
+### Fait (artefact + exit code)
+- **EXIT=1 à step 55 000** ; `report_failed.json` : « PORTES VIOLÉES à step
+  55000 (G1–G6, instruction n°4): G2: argmax 2 = 99,50 % sur fenêtre
+  (n=201) > 99,5 % » — le run a OBEYÉ à sa porte (comme le STOP 100k v2) ;
+- ckpt 50 000 : `ppo500k_step_50000.zip` sha `94b5a329…` (vérifié recomputé) ;
+- 11 évals JSONL écrites (5 000 → 55 000) ; débit net mesuré 10,52 pas/s
+  (wall 87,2 min pour 55k + évals) — ETA 500k aurait été ≈ 15 h ;
+- **Limite de preuve consignée** : le truncateur a tronqué le log à
+  ~14:01 (tick 30 min) ; les appends post-mv du runner ont été orphelinés
+  (inode) → les 27 dernières minutes du log (raise inclus) sont absentes
+  du fichier. La preuve du raise = `report_failed.json` (champ error) +
+  EXIT=1 dans le log (écrit par le launcher après mort). Le truncateur
+  devra cloner→swap le fd ou le run écrire en append-safe à l'avenir.
+
+### Lecture des chiffres (honnête, aucun exploit)
+- **Sélectivité : NON démontrée.** lift_q4 série [1,083 → 1,186], moyenne
+  1,07 — pas de gradient net ; EV par quartile PLATE et négative
+  (55k : q1 −0,057 / q2 −0,060 / q3 −0,053 / q4 −0,062, n≈750-830 par q)
+  — q4 PAS meilleur que q1. La thèse sélective n'a pas émergé en 55k
+  (11 % du budget).
+- **Verrou argmax HOLD** : argmax action 2 (HOLD) 90 → 99 → 100 % de
+  40k à 55k (ENTER/WAIT/EXIT argmax ≈ 0). Cohérent avec l'incitation du
+  jeu thèse (HOLD gratuit, trades coûtent des frais) — mais c'est un
+  verrou TOTAL sur une action : la politique déterministe a cessé
+  d'utiliser les 3 autres actions. G2 (porte n°4/5 anti-verrou,
+  TOUJOURS active au lancement — le n°9 §5 : « immédiat sur toute porte
+  G1–G5 ») a tiré conformément au protocole.
+- **Churn d'échantillonnage persiste** : holding médian échantillonné
+  0,58-0,67 h ; closes majoritairement AGENT_CLOSE (sorties volontaires
+  échantillonnées) — 1295 AGENT_CLOSE / 8 SL / 5 TP dans la fenêtre
+  visible du log (50 Mo de queue) ; frac48 = 0. Le cas v2
+  (ENTROPY_CHURN : argmax patient, échantillon churn) se répète INVERSE :
+  ici argmax HOLD-lock, échantillon qui trade et sort vite.
+- Integrity : pv_min jamais sous 12,23 $ (≥ 10,25 $) ; ent_coef 0,0091
+  à la mort (décroissance linéaire n'a pas eu le temps d'agir — 55k =
+  11 % du run).
+- **Paper (§6) : NON construit** — `paper_s1_live.py` n'existe pas, la
+  dette due depuis le 10-11 N'EST PAS payée. Constaté tel quel.
+
+### Statut : attente d'arbitrage patron — aucune relance
+Questions ouvertes pour l'arbitrage : (1) G2 anti-verrou vs optimum
+HOLD-thèse — porte mal calibrée au nouveau jeu ou pathologie réelle ?
+(2) lift_q4 ≈ 1,07 = PPO n'utilise pas p_tp pour entrer (au 55k) —
+récompenser la sélectivité (conséquence n°9 §3 : pas de shaping) ou
+attendre plus de pas ? (3) relance sans G2 / G2 en alerte / autre.
