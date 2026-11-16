@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -713,6 +714,37 @@ def main() -> int:
                 print(json.dumps(m), flush=True)
                 if m.get("action_pct", {}).get(0, 0) > 99.0:
                     self.n_wait_heavy += 1
+                # ── G2 v2 (instr. n°9, réécrite 16 nov AVANT tout run) ──
+                # L'argmax n'est PAS la politique (STOP 55k = faux positif :
+                # distribution diffuse, HOLD = mode de queue ; HOLD à plat
+                # est un no-op ≡ WAIT). G2 juge désormais la DISTRIBUTION
+                # ÉCHANTILLONNÉE + l'entropie, jamais l'argmax seul :
+                #   VERROU DE DISTRIBUTION (stop) : max(p_i) > 0,90 ET
+                #   entropie normalisée < 0,30 sur fenêtre ≥ 200 pas.
+                #   Faux positif impossible v2 : argmax 100 % avec
+                #   max(p_i) ≈ 0,50 (distribution diffuse) → PAS un stop.
+                _ap = m.get("action_pct", {})
+                _n_ap = sum(_ap.values())
+                _pmax = max(_ap.values()) if _ap else 0.0
+                _probs = [v / _n_ap for v in _ap.values()] if _n_ap else []
+                _ent_n = (float(-sum(p * math.log(p) for p in _probs
+                                     if p > 0) / math.log(len(_probs)))
+                          if len(_probs) > 1 else 0.0)
+                extra["entropy_norm_sampled"] = round(_ent_n, 4)
+                extra["p_max_sampled"] = round(_pmax, 4)
+                if _n_ap >= 200:
+                    if _pmax > 0.90 and _ent_n < 0.30:
+                        raise RuntimeError(
+                            f"PORTES VIOLÉES à step {step} (G2 v2, instr. n°9): "
+                            f"VERROU DE DISTRIBUTION: max(p_i)={_pmax:.2%} "
+                            f"ET entropie normalisée {_ent_n:.3f} < 0,30 "
+                            f"sur fenêtre (n={_n_ap}) — politique réellement "
+                            f"dégénérée (plus l'argmax de queue)")
+                    if _pmax > 0.90 and _ent_n >= 0.30:
+                        print(f"[G2v2] argmax de queue {_pmax:.0%} mais "
+                              f"entropie {_ent_n:.3f} ≥ 0,30 — politique "
+                              f"diffuse, PAS un verrou (faux positif 55k "
+                              f"corrrigé)", flush=True)
                 # ── PORTES CONTINUES G1–G6 (instructions n°4/n°5) ────────
                 # Une seule porte violée → STOP immédiat + diagnostic.
                 _fails = []
