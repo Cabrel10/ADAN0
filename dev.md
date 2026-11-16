@@ -1956,3 +1956,20 @@ HOLD-thèse — porte mal calibrée au nouveau jeu ou pathologie réelle ?
 (2) lift_q4 ≈ 1,07 = PPO n'utilise pas p_tp pour entrer (au 55k) —
 récompenser la sélectivité (conséquence n°9 §3 : pas de shaping) ou
 attendre plus de pas ? (3) relance sans G2 / G2 en alerte / autre.
+
+## 21. Diagnostic politique ckpt 50k (mandat patron 16 nov) — zéro entraînement
+- **Test 2 TRANCHÉ par le code** (`policy_action_router.py:90+`) : WAIT et
+  HOLD = tous deux des no-ops (« aucun side-effect financier ») ; EXIT sans
+  position = rejet ; ENTER sans slot/plan = rejet → **HOLD à plat ≡ WAIT**.
+  L'argmax 100 % HOLD ne mesure pas le comportement « en marché ».
+- **G2 v2 réécrite AVANT tout run** (`d7bcdc3`) : verrou jugé sur la
+  DISTRIBUTION ÉCHANTILLONNÉE + entropie normalisée (max(p_i)>0,90 ET
+  H_norm<0,30 sur n≥200) — jamais l'argmax seul. Faux positif 55k
+  structurellement impossible (argmax 100 % avec max(p)≈0,5 → alerte
+  print, pas de stop). Champs JSONL : entropy_norm_sampled,
+  p_max_sampled.
+- **Truncateur v2** : copytruncate (tronque in place, fd survit) — le
+  défaut du 13 nov (27 min de log orphelinées après tail+mv) est corrigé.
+- Tests 1/3/4/5/6/7 : script `/tmp/opencode/diag_policy_50k.py` (4000 pas
+  sampled + ablations s1_plan_scores zero/fixed_mean/shuffled + 2 replays
+  4000 pas sampled/argmax) — en cours.
