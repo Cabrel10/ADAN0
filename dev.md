@@ -1973,3 +1973,42 @@ attendre plus de pas ? (3) relance sans G2 / G2 en alerte / autre.
 - Tests 1/3/4/5/6/7 : script `/tmp/opencode/diag_policy_50k.py` (4000 pas
   sampled + ablations s1_plan_scores zero/fixed_mean/shuffled + 2 replays
   4000 pas sampled/argmax) — en cours.
+
+## 22. Sonde s1 obs + 2e diagnostic (autopsie ckpt 50k) — 16 nov
+
+### Sonde s1_obs (1500 pas, copies anti-alias, seed 1729) — VERDICT
+- **Mapping CORRECT** : match obs↔table (searchsorted ts_ns↔barre) =
+  **1500/1500** → PAS de défaut d'injection ; la famille des défauts S1
+  pré-fix est ÉCARTÉE pour l'obs `s1_plan_scores`.
+- **MAIS obs morceau-constante PAR DESIGN** : 1500 pas → **29 lignes
+  distinctes** (28 changements ≈ 1 nouveau plan tous les ~54 barres ≈
+  4,5 h). La table S1 est indexée par PLAN (decision_open_ts), pas par
+  barre : entre deux plans, l'entrée s1 est une constante sans info.
+- **Conséquence structurelle** : le réseau ne peut discriminator sur S1
+  qu'aux transitions de plan (~29 par épisode). Combiné aux poids S1
+  minuscules (T3 diag : KL≈0 ; sensibilité logits ≈ 0,00177/unité, mesurée
+  par amplification ×1000 → Δ jusqu'à +1,77), RIEN ne pouvait s'apprendre
+  en 50k. Coût informatif : variance s1 intra-plan = 0 par construction.
+
+### Hypothèse B (asymétrie reward) — lue dans le code v3 (16 nov)
+- `reward_calculator.calculate()` (True Quant anti-hack) : pnl_net =
+  trade_pnl − commission ; **coût d'entrée immédiat** (loss penalty
+  −alpha·pnl/scale, alpha=2,0 + cost_penalty 0,001) ; failsafe force
+  pnl_net<0 → reward<0. **MAIS** la branche MTM (ADAN_MTM_REWARD=1,
+  GAP 3) remplace le crystallized-PnL par
+  `mtm_delta_equity + mtm_trade_cost + behavior_penalty +
+  cooldown_reentry_penalty + drawdown_penalty` → crédit du PnL latent
+  PAR PAS. Le test 7 du diagnostic 1 (ENTER −0,0128 / HOLD −0,0005 /
+  EXIT +0,0472) est la mesure empirique de cette structure.
+- T7/T6 (diag 1) : avantage = bruit (var expliquée critique −0,397).
+
+### Autopsie 2e diagnostic (mandat) — EN COURS
+- Script `/tmp/opencode/autopsy_50k.py` (lecture seule, seed 1729) :
+  Pass A 5000 pas PPO échantillonnée → T1 matrice états×probs+chaîne
+  routage demandé→routé→exécuté→refus ; T2 matrice reward/valeur/avantage
+  TD-1 par catégorie×action + frais par receipts (entry_fee/exit_fee/
+  pnl_gross) ; T3 sensibilité S1 étendue (zero/fixed/shuffled/
+  high_decile/low_decile, ΔP par action) ; Pass B sweep scripté 6 règles
+  S1 (R0 admissible, R1 p_tp≥Q4, R2 p_tp≥p90, R3 net_return_pred≥q75,
+  R4 p_tp Q4 & MAE≤méd, R5 p_win≥q75) × 3500 pas, même seed → EV nette
+  par règle (test 4, TRAIN-only, frais réels env).
