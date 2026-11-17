@@ -2143,3 +2143,26 @@ attendre plus de pas ? (3) relance sans G2 / G2 en alerte / autre.
 - **CRITÈRE §4 VALIDÉ : le reward est un mesureur exact de l'équité.**
   Trajectoire ckpt 50k : equity 20,50 → 12,27 avant kill (drawdown
   catastrophique, cohérent avec le diagnostic crit/reward antérieur).
+
+## 27. Contrôles patron 17 nov (après-midi) — faits mesurés
+
+- **Quartiles s1_plan_ctx : PAS DE FUITE** — bornes [0.567977, 0.621893,
+  0.631989] = EXACTEMENT p25/p50/p75 de la table TRAIN seule
+  (s1_train_s2718, 5565 lignes). « Population » = population TRAIN ;
+  TRAIN+VAL donnerait [0.5465, 0.6152, 0.6305] ≠ bornes utilisées.
+- **Pas terminal kill-switch rendu EXPLICITE (2cbf13d)** : equity réelle
+  mesurée AVANT economic_reset (MTM), consignée info
+  (kill_real_equity_pre_reset, kill_open_positions) ; r=−10 identifié
+  comme PÉNALITÉ TERMINALE FIXE (shaping risque, PAS Δequity) ;
+  conservation v2 exclut ce pas, compté séparément.
+- **Versions** : SB3 2.9.0, gymnasium 1.3.0, torch 2.13.0 ; sb3_contrib
+  ABSENT — sb3-contrib 2.9.x compatible (exige sb3 ≥ 2.9.0) SANS mise à
+  niveau de SB3.
+- **Rapport action_space** : mode ACTUEL = discrete4 →
+  `MultiDiscrete([4])` — nvec=[4], UNE SEULE tête, UNE décision GLOBALE
+  par pas (n_assets=1 : BTCUSDT seul). `make_policy_action_space(n)`
+  produirait MultiDiscrete([4]*n) (têtes par actif) mais l'env réel a 1
+  actif → entrées simultanées structurellement impossibles. Contrainte
+  conjointe restante : max_concurrent=1 (tier Micro) — avec >1 actif
+  serait en cause, pas ici. → MaskablePPO standard = choix privilégié
+  sans revoir la représentation d'action.
