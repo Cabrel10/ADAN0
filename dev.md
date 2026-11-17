@@ -2063,3 +2063,32 @@ attendre plus de pas ? (3) relance sans G2 / G2 en alerte / autre.
   TRAIN sont des ARTEFACTS DE SCRIPT (INVALIDES)**. Sweep VAL du 16 nov
   tué (même bug). Deux sweeps corrigés relancés (train_sweep_fixed +
   val_sweep_r0_r5_fixed, reset hold à chaque close).
+
+## 24. DÉCISION DIRECTRICE — correction MDP avant relance (17 nov)
+
+- **NO-GO 500k sur le code actuel ; JAMAIS de reprise du ckpt 50k**
+  (ferme la porte laissée par PHASE 4 du matin) ; poids neufs, seed 1729,
+  hyperparamètres inchangés pour isoler l'effet des corrections.
+- Ordre imposé : ACTION COHÉRENTE → REWARD COMPTABLE → OBS S1 EXPLOITABLE
+  → ÉTAT POSITION ÉVOLUTIF → CRITIC FIABLE → SMOKE → PPO 500K NEUF.
+- §1/§2 masque d'état (flat WAIT/ENTER ; position HOLD/EXIT) + chaîne
+  sampled→validated→routed→attempted→result, AUCUN refus invisible.
+- **§3 révision de mon plan de masque** : cooldowns stratégiques
+  (cooldown_wait, omega4e) deviennent OBSERVABLES, PAS des blocages ;
+  patience APPRISE par PPO. Blocages durs restants : risk_gate (slot),
+  daily_limit, min_notional — explicites dans état + masque.
+- §4 audit double comptage MTM latent/réalisé à la close (T2 autopsie :
+  A(EXIT)−A(HOLD)=+0,086 suggère un rattrapage — à chiffrer par la
+  conservation) ; décomposition par transition + tests comptables
+  déterministes (gagnant/perdant/TP/SL/EXIT/48h).
+- §6 état évolutif position détenue : MFE/MAE, horizon résiduel,
+  évolution qualité plan détenu (extend plan_state fait le matin).
+- §8 douze critères d'acceptation AVANT tout 500k (dont n°8 reset compteur
+  détention — le bug exact des sweeps du 16 nov, corrigé).
+- §9 sweeps TRAIN/VAL : conservés, terminés ; jamais de seuils sur VAL.
+- Mandat KL (chef, après-midi) : DORMANT — prérequis A (corrections
+  structurelles validées pré-vol) + B (sweeps livrés) ; règle retenue
+  seulement si EV>0 à 0,004, ≥100 trades, même signe VAL 2022 ET 2023 ;
+  sinon AUCUN KL. Biais β>0 documenté ; PPO final vs règle seule évalué.
+- Fait (matin, §23+commit 4a0a0b1 worktree) : obs S1 enrichie opt-in
+  (ctx 200/200 distinctes, tests 10/10, non-régression bit-exact).
