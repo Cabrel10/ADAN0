@@ -2166,3 +2166,69 @@ attendre plus de pas ? (3) relance sans G2 / G2 en alerte / autre.
   conjointe restante : max_concurrent=1 (tier Micro) — avec >1 actif
   serait en cause, pas ici. → MaskablePPO standard = choix privilégié
   sans revoir la représentation d'action.
+
+---
+
+## §28 (17 nov, PM) — §3 FINI : cooldowns observables-pur + fee_gate non bloquant + chaîne corrigée
+
+### §3 — cooldowns stratégiques = OBSERVABLES, JAMAIS bloquants (décision patron §24)
+Trois sites de blocage retirés dans `_execute_trades` (aucun `continue`, aucune
+pénalité, AUCUN incrément de `rejection_reasons` — les compteurs de REFUS ne
+comptent plus des refus qui n'existent pas) :
+- **cooldown_wait** (ex-WAIT_BLOCK, ~8860) : BUY post-SELL procède ;
+  compteur d'observation `cooldown_seen["cooldown_wait"]` + log `[WAIT_OBS]`.
+- **cooldown_omega4e** (~8903) : ENTER entre 2 BUY procède ;
+  `cooldown_seen["cooldown_omega4e"]` + log `[OMEGA4E_OBS]`.
+- **cooldown_hold_min** (chemin SELL, ~8739) : AGENT_CLOSE sous hold_min
+  procède (l'ancienne branche `else` exclusive devient inconditionnelle) ;
+  `cooldown_seen["cooldown_hold_min"]` + log `[HOLD_MIN_OBS]`.
+Patience = APPRISE par PPO via `gates_state` (dims 3/4/5, normalisées).
+
+### fee_gate — NON BLOQUANT (décision patron : pas de masque, pas d'élimination)
+- Bloc EV-BASED FEE GATE (~8920) : le `continue` est retiré ; p_min requis
+  pour EV>0 reste CALCULÉ et journalisé, le trade procède vers les gates
+  DURES restantes (slot / daily_limit / sizing / min_notional).
+- Économie du trade fournie à PPO : `self._last_fee_gate_ctx`
+  {fees_pct, p_min_required, p_hmm, ev_net, sl_pct, tp_pct} →
+  **gates_state étendu 8 → 11 dims** : [8] fees_pct round-trip,
+  [9] p_min_required, [10] ev_net = p_hmm − p_min (clip [−1,1]).
+  Causal : économie du DERNIER ENTER évalué — jamais une info future.
+- Espace obs : `gates_state` Box(11,) (opt-in ADAN_S1_ENRICHED uniquement).
+
+### Chaîne d'action — sémantique `validated` corrigée (§1)
+Bug détecté au smoke v1 : `validated` reflétait la Box5 brute APRÈS expansion
+(0/−1 observés) au lieu de l'intention. Corrigé : `validated` = intention
+sémantique (0..3) capturée AVANT `_maybe_expand_policy_intents` —
+**sampled, sauf ENTER-sans-plan → HOLD neutre (2)** (ventilation exécutive
+exacte) ; `sampled` = int en discrete4, float brut en legacy_box5.
+`box5_to_policy_intent` utilisée en mode legacy.
+
+### Preuves (smoke 400 pas, flags MDP v4)
+- 400/400 chaînes finalisées ; **0 incohérence masque/action ; 0 refus** —
+  transitions `{(flat,0):244, (flat,1):60, (long,3):59, (long,2):37}`,
+  validated ∈ {0..3} à 100 % (0 valeur Box5 brute).
+- Cooldowns VUS mais jamais bloquants : wait 53, hold_min 51 (aucune cause
+  `cause_*` dans les chaînes — 0 refus invisible restant).
+- fee_gate ctx peuplé : fees 0.002, p_min 0.306, p_hmm 0.333, EV net +0.027
+  → trade laissé à PPO, aucune élimination.
+- Tests : masque 7/7 + comptabilité 6/6 + obs enrichie 10/10 = **23/23**.
+- Non-régression flag OFF : **PASS** — clés obs = {1h,4h,5m,context_vector,
+  portfolio_state,s1_plan_scores} exactement (bit-exact S1–S16), chaîne
+  active sans flags, 60 pas sans crash.
+
+### Avertissement cohérence sweeps v2 (à arbitrer par le patron)
+Les sweeps v2 lockstep EN COURS tournent sur le module chargé AVANT §3 →
+ils mesurent l'env avec cooldowns ENCORE bloquants et fee_gate bloquant.
+Leur usage légitime : décision de SÉLECTIVITÉ du masque (prévalence p_tp
+aux moments flat+plan — peu sensible aux cooldowns). En revanche TOUT
+comptage de trades (critère ≥100 trades EV>0, mandat KL) devra être
+REMESURÉ sur l'env post-§3 (sweep v3 ou pré-vol 30k), sinon le chiffre
+ne correspond pas au MDP d'entraînement. Ne PAS mélanger les deux.
+
+### sb3-contrib (étude masque, pas d'intégration)
+2.9.0 installé ; SB3 RESTÉ 2.9.0 exact (une première tentative 2.9.2 a
+monté SB3 → corrigé). Imports vérifiés : MaskablePPO (top-level),
+MaskableEvalCallback = `sb3_contrib.common.maskable.callbacks`,
+`get_action_masks(venv)` = `sb3_contrib.common.maskable.utils` (OBLIGATOIRE :
+DummyVecEnv ne transmet PAS `action_masks()`). Prototype en cours
+(niveau A synthétique + B smoke ADAN).
