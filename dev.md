@@ -2092,3 +2092,42 @@ attendre plus de pas ? (3) relance sans G2 / G2 en alerte / autre.
   sinon AUCUN KL. Biais β>0 documenté ; PPO final vs règle seule évalué.
 - Fait (matin, §23+commit 4a0a0b1 worktree) : obs S1 enrichie opt-in
   (ctx 200/200 distinctes, tests 10/10, non-régression bit-exact).
+
+## 25. §4 COMPTABILITÉ — autopsie + correction (17 nov, commit 43c901f worktree)
+
+- **Test de conservation v1 : ÉCHEC** (corr −0,888, max gap 18,23, Σr +0,82
+  vs ΔPV −1,16) → §4 prioritaire.
+- **Autopsie par probes** (600 pas, puis 4000 pas, per-step) :
+  * `get_portfolio_value() ≡ pm.equity` EXACT (diff max 0,000) ;
+  * HOLD pur : corr **+1,000** ; aux ENTRY : r = Δpv (aucun écart) ;
+  * **AUCUN double comptage MTM latent/réalisé** : aux AGENT_CLOSE,
+    r − Δpv = +0,5 pile (= closure_bonus), PnL réalisé compté 1 fois ;
+    fees s'annulent exactement (gross Δ + fees − fees) ;
+  * **corr −0,888 = artefact d'UN pas** : t=3406, kill-switch drawdown →
+    `economic_reset` restaure l'équité 12,27→20,50 (Δpv factice +8,23)
+    + r = −10 (pénalité fixe) → gap −18,229 = le max gap ;
+  * **le principal violeur = closure_bonus +0,5/AGENT_CLOSE gagnant** :
+    Σ +21,0 sur 4000 pas (42 gagnants) vs ΔPV total −1,17 $ — Σr +1,51
+    pendant que l'équité PERD.
+- **Correction (commit 43c901f)** : mode `ADAN_REWARD_PURE=1` /
+  `reward_shaping.mode="mtm_pure"` → reward = `net_equity_delta` =
+  ΔEquity MTM nette EXACTEMENT ; closure_bonus/drawdown/promotion/
+  patience/survie restent calculés et journalisés (`shaping_excluded`)
+  mais EXCLUS du reward. Décomposition par transition ajoutée aux
+  components : gross_mtm_delta, net_equity_delta, realized_pnl_delta,
+  entry_fee, exit_fee, shaping_excluded, pure_accounting.
+- Smoke 200 pas pur : max |r − Δpv| = 0,000000. Conservation v2 (4000 pas
+  PPO échantillonné, kill-switch exclu/compté à part) en cours.
+- **Sweeps R0–R5 corrigés livrés mais NON EXPLOITABLES en l'état** :
+  TRAIN (in-sample) : R0 +0.265/12t, R1 +0.644/5t, R4 +0.687/5t,
+  R5 +0.355/8t, R3 +0.094/10t (méd nég), R2 +0.189/2t — échantillons
+  2-12 trades (critère ≥100 inatteignable sur 4000 pas), tp_n=0 PARTOUT.
+  VAL 2022-2023 : R1/R2/R4 = 0 demandes (p_tp max aux moments flat+plan
+  de la fenêtre échantillonnée = 0,6283 < seuil 0,632) ; R0 4 trades
+  EV≈0 ; R3/R5 1 trade négatif. **→ règle du masque : AUCUNE POCHE —
+  pas de masque, run sans prior, KL reste DORMANT (résultat rapporté tel
+  quel).** MAIS défaut méthodologique détecté : fenêtres différentes par
+  règle (plans_seen 13/1677/1101 sur VAL ; curseur/échantillon 4000 pas
+  ≈ 14 jours d'un seul chunk) → sweep v2 lockstep (6 envs en parallèle,
+  même fenêtre, fenêtre complète) requis avant de trancher
+  définitivement.
