@@ -2012,3 +2012,54 @@ attendre plus de pas ? (3) relance sans G2 / G2 en alerte / autre.
   S1 (R0 admissible, R1 p_tp≥Q4, R2 p_tp≥p90, R3 net_return_pred≥q75,
   R4 p_tp Q4 & MAE≤méd, R5 p_win≥q75) × 3500 pas, même seed → EV nette
   par règle (test 4, TRAIN-only, frais réels env).
+
+## 23. Autopsie ckpt 50k — résultats Pass A (17 nov)
+
+### T1 — matrice probabilités par état (5000 pas échantillonnés)
+- FLAT_plan_S1_low (n=1168) : [WAIT .198, ENTER .260, HOLD .467, EXIT .075]
+- FLAT_plan_S1_high (n=282) : [WAIT .201, ENTER .235, HOLD .467, EXIT .098]
+  → **anti-sélection au niveau d'état** : P(ENTER) 0,260 (S1 bas) > 0,235
+  (S1 haut) ; greedy = HOLD 100 % partout ; l'échantillon trade.
+- LONG_plan_valid (n=3550) : EXIT exécuté 84,5 % des demandes ; ENTER en
+  position (rejeté, évidemment).
+- **LONG_plan_deteriorated : n=0** — le plan ne se détériore JAMAIS sous
+  la politique échantillonnée (hold ~7 barres ≪ horizon 48 h).
+
+### Chaîne demandé→routé→exécuté : LE REFUSEUR
+- **51 % des ENTER demandés à plat sont REFUSÉS** (Pass A : 48,8 % remplis)
+  SANS qu'aucun compteur du routeur ne bouge → refus côté gates exécutives.
+- Taxonomie lue dans `_execute_trades` (silencieuse pour le routeur) :
+  fee_gate (EV p_min=(1+fee/SL)/(1+RR)×0,85 training), risk_gate (slot),
+  cooldown_wait post-SELL (5m=5 pas), cooldown_omega4e (2 pas), daily_limit,
+  cooldown_hold_min (SELL < 3 pas), min_notional, hysteresis, pm_rejected.
+- Probe dédié (1200 pas scriptés) : cooldown_wait = refus dominant après
+  une clôture (12/12 invalid) ; force-trades PHASE 2 DÉSACTIVÉS (autonome).
+
+### T2 — reward / valeur / avantage TD-1 (A = r + γV(s′) − V(s))
+- **Contraste mandaté** : FLAT plan S1 high : A(ENTER) = −0,0104 vs
+  A(WAIT) = +0,0077 → **A(ENTER)−A(WAIT) = −0,0181** : PPO voit l'entrée
+  PIRE que l'attente MÊME sur les plans S1 hauts (frais immédiats,
+  crédit différé ; critic V(s) ≈ −3,0 FLAT / −2,4 LONG = drift appris).
+- LONG_plan_valid : A(EXIT) = +0,0902 vs A(HOLD) = +0,0042 → sortir
+  paraît systématiquement avantageux (crédit MTM rattrapé à la close).
+- GLOBAL : ENTER adv −0,0081 (n=1338) / HOLD +0,0062 (n=2366) / EXIT
+  +0,0594 (n=353) / WAIT +0,0035 — l'avantage pousse vers l'inaction.
+
+### T3 — sensibilité S1 : VERDICT FINAL (négatif)
+- zero / fixed_mean / shuffled / **high_decile / low_decile** : KL = 0
+  (p90 ≤ 1e-6), ΔP par action ≈ 0 sur 600 états.
+- Câblage vivant mais sensibilité naturelle ≈ 0,0018 logit/unité de s1 ;
+  variation inter-plans Δs1 ≈ 0,03-0,05 → Δlogit ≈ 2e-4 : **négligeable**.
+- Conclusion : le canal S1 estBranché mais le PPO ckpt 50k ne l'utilise
+  PAS à l'échelle naturelle (ni haut ni bas quartile).
+
+### Sonde chronologie (1500 pas scriptés R0, wrapper close_position)
+- Séquence vraie : ENTER→fill pas 0 ; TP à pas 14 (+0,85) ; puis
+  MaxDuration (fusible 576) à 595 et 1176 ; plan jamais détérioré.
+- **BUG PASS B DÉTECTÉ ET CORRIGÉ** : le sweep scripté du 16 nov comptait
+  hold_steps SANS reset à la fermeture → après la 1re close, chaque
+  entrée héritait d'un compteur ~570 → EXIT parasite ~6 pas après
+  l'ouverture → **les 219 trades AGENT_CLOSE et les EV du 1er sweep
+  TRAIN sont des ARTEFACTS DE SCRIPT (INVALIDES)**. Sweep VAL du 16 nov
+  tué (même bug). Deux sweeps corrigés relancés (train_sweep_fixed +
+  val_sweep_r0_r5_fixed, reset hold à chaque close).
