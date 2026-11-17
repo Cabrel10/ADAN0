@@ -2232,3 +2232,41 @@ MaskableEvalCallback = `sb3_contrib.common.maskable.callbacks`,
 `get_action_masks(venv)` = `sb3_contrib.common.maskable.utils` (OBLIGATOIRE :
 DummyVecEnv ne transmet PAS `action_masks()`). Prototype en cours
 (niveau A synthétique + B smoke ADAN).
+
+### Sweep v2 lockstep — DOUBLE TABLEAU TRAIN/VAL (fini, exit 0, 0 traceback)
+Fenêtre IDENTIQUE par règle : 25 000 pas lockstep, 0,3 j de données
+(ts TRAIN [1633522200e9 → 1633549200e9] = oct 2021 ; ts VAL [1696594200e9
+→ 1696621200e9] = oct 2023) ; seuils gélés TRAIN-only
+{ptp_q4_edge 0.631989, ptp_p90 0.635697, nrp_q75 −0.056286,
+pwin_q75 0.613693, mae_median 0.640364}.
+⚠️ Env PRE-§3 (cooldowns + fee_gate ENCORE bloquants pendant ces runs).
+
+| règle | split | plans | dem. | eff. | trades | WR | EV moy | EV méd | PnL net | MDD | cov |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| R0_all_admissible | VAL | 250 | 250 | 50 | 49 | 0.531 | **+0.0809** | +0.099 | +3.96 | 0.090 | 1.000 |
+| R0_all_admissible | TRAIN | 602 | 602 | 80 | 79 | 0.329 | −0.0895 | −0.367 | −7.07 | 0.481 | 1.000 |
+| R1_ptp_q4 | VAL | 18138 | 13 | 4 | 4 | 0.250 | −0.2088 | −0.273 | −0.84 | 0.044 | 0.0007 |
+| R1_ptp_q4 | TRAIN | 12236 | 140 | 40 | 39 | 0.410 | −0.0756 | −0.435 | −2.95 | 0.340 | 0.0114 |
+| R2_ptp_p90 | VAL | 19323 | 1 | 1 | 1 | 0.000 | −0.5341 | — | −0.53 | 0.027 | 0.0001 |
+| R2_ptp_p90 | TRAIN | 18747 | 64 | 22 | 22 | 0.318 | −0.1229 | −0.450 | −2.70 | 0.255 | 0.0034 |
+| R3_nrp_q75 | VAL | 13189 | 23 | 19 | 19 | 0.474 | **+0.0949** | −0.002 | +1.80 | 0.083 | 0.0017 |
+| R3_nrp_q75 | TRAIN | 7879 | 175 | 56 | 55 | 0.309 | −0.1370 | −0.372 | −7.54 | 0.420 | 0.0222 |
+| R4_ptp_q4_mae_ok | VAL | 18138 | 5 | 4 | 4 | 0.500 | −0.2029 | −0.262 | −0.81 | 0.042 | 0.0003 |
+| R4_ptp_q4_mae_ok | TRAIN | 14998 | 76 | 30 | 29 | 0.517 | **+0.0045** | +0.030 | +0.13 | 0.233 | 0.0051 |
+| R5_pwin_q75 | VAL | 16873 | 8 | 7 | 7 | 0.286 | −0.1646 | −0.084 | −1.15 | 0.071 | 0.0005 |
+| R5_pwin_q75 | TRAIN | 9473 | 153 | 48 | 47 | 0.383 | −0.0978 | −0.415 | −4.60 | 0.371 | 0.0162 |
+
+### VERDICT v2 (règle écrite appliquée mécaniquement)
+Mandat : règle retenue ssi EV nette > 0 à 0,004 ET ≥ 100 trades ET même
+signe sur les deux années. **AUCUNE règle ne qualifie** :
+- R4 (la meilleure) : TRAIN EV +0.0045 (marge infime) mais 29 trades (<100)
+  et VAL −0.2029 (signe opposé) ;
+- R0/R3 positives sur VAL mais négatives sur TRAIN (signes opposés) ;
+- R1/R2/R5 négatives partout ou quasi sans trades sur VAL.
+→ **PAS de masque de sélectivité** (confirme v1, cette fois sur fenêtres
+lockstep équitables et seuils TRAIN gélés). **KL reste DORMANT** ; run
+sans prior. Les tableaux v1 ne sont PAS réutilisés.
+⚠️ Comptages pre-§3 : blocked_after_demand est massif (ex. R0 TRAIN
+522/602 bloqués). Une REMESURE post-§3 est nécessaire si le patron veut
+re-tester le critère ≥100 trades sur le MDP réel — mais aucun signe ne
+suggère qu'une poche émergerait : aucune règle ne satisfait le mandat.
