@@ -2131,3 +2131,15 @@ attendre plus de pas ? (3) relance sans G2 / G2 en alerte / autre.
   ≈ 14 jours d'un seul chunk) → sweep v2 lockstep (6 envs en parallèle,
   même fenêtre, fenêtre complète) requis avant de trancher
   définitivement.
+
+## 26. CONSERVATION v2 : PASS (17 nov)
+
+- Mode pur `ADAN_REWARD_PURE=1`, 4000 pas PPO échantillonné seed 1729 :
+  corr **+1,000** exact ; max |r−Δpv| = **0,000000** ; Σr = ΣΔpv =
+  −9,39646 (gap 0,0) ; 0 violation > 1e-6.
+- 169 clôtures vérifiées (1 TP, 165 agent_close, 3 SL) : r − Δpv = 0,0
+  PARTOUT — la close latent→réalisé ne rapporte plus rien (§4).
+- Kill-switch (t=3406, r=−10 + economic_reset) compté à part, documenté.
+- **CRITÈRE §4 VALIDÉ : le reward est un mesureur exact de l'équité.**
+  Trajectoire ckpt 50k : equity 20,50 → 12,27 avant kill (drawdown
+  catastrophique, cohérent avec le diagnostic crit/reward antérieur).
