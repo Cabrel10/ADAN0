@@ -2409,3 +2409,52 @@ Dump `faulthandler` : `get_equity()` → `_emergency_reset_if_exploded()` →
 `except Exception` avalaient le `RecursionError`. Corrigé (lecture de
 l'attribut brut `self.equity` dans le contrôle d'explosion) →
 **dynamique bit-exacte** (101 pas, 0 différence), tests 26/26.
+
+## §31 (18 nov) — §6 FINI : état de position ÉVOLUTIF (MFE / MAE / horizon restant)
+
+### Ce qui est ajouté (opt-in `ADAN_S1_ENRICHED=1`, défaut OFF)
+`plan_state` passe de 5 à **8 dims** (Box mise à jour, flag OFF bit-exact) :
+| dim | contenu | formule |
+|---|---|---|
+| 0..4 | **inchangées** (§5 gelé) | âge/576, ret depuis ancre, R latent, dist SL, dist TP |
+| 5 | **MFE** latent en R depuis l'entrée | max(0, max_t((P_t−E)/E / SL)) clipé [0, 5] |
+| 6 | **MAE** latent en R depuis l'entrée | min(0, min_t((P_t−E)/E / SL)) clipé [−5, 0] |
+| 7 | **horizon restant du plan** | 1 − âge (0 = plan expiré) |
+
+- Fonction pure `plan_state_vector_evolving(...)` (testable sans env) ;
+  `plan_state_vector` (5) reste **inchangée** → aucun test §5 réécrit.
+- Suivi `env._pos_exc` : mis à jour **barre par barre** sur le prix de clôture
+  et l'**entrée réelle** de la position ouverte. Reparti de zéro dès que
+  l'ancre change (nouvelle position) ou à la fermeture (flat). Idempotent
+  dans une même barre (max/min sur le même prix) → deux appels de
+  `_get_observation` dans le même pas ne divergent pas.
+- MFE/MAE sont **nuls hors position** (aucune excursion à mesurer) et les
+  valeurs non finies sont neutralisées à 0 (jamais de NaN dans l'obs).
+
+### Bug réel trouvé par ce chantier (corrigé)
+Le smoke a buté sur : `MFE 1,78 R → 0,00 R` au pas 109 **alors que la
+position était toujours ouverte**. Cause : à l'expiration du plan (48 h),
+`_s1_enriched_index_ts()` renvoie `i = None` et l'ancien code retournait
+`zeros(5)` (puis `zeros(8)`) — les excursions de la position ouverte
+disparaissaient. PPO aurait lu « trade jamais gagnant » sur 64 barres d'un
+trade à +1,78 R.
+Correctif : `plan_valid=False` → dims 0..4 et horizon restent à 0 (contrat
+§5 inchangé) **mais MFE/MAE restent renseignés** — ils décrivent la
+POSITION, pas la fenêtre du plan. Le suivi n'est plus remis à zéro à
+l'expiration.
+
+### Preuves
+- `tests/test_s1_enriched_obs.py` : **16/16** (T1–T4 §5 inchangés + T5 §6 :
+  préfixe identique, horizon 0..1, clips, NaN/inf → 0, excursions hors
+  position nulles, monotonie MFE/MAE, plan échu → excursions conservées).
+- Smoke env réel (`/tmp/opencode/probe_s6.py`, VAL chunk 4) : 193 pas dont
+  **142 en position**, `plan_state` shape `(8,)` == espace, MFE max
+  **1,78 R**, MAE min **−0,058 R**, **64 pas** en position avec plan échu
+  et excursions conservées, 0 valeur non finie → **PASS**.
+- **Flag OFF bit-exact** : 101 pas, hash SHA-256 obs + reward + équité +
+  chaîne d'action → **0 différence**.
+- Tests transverses : s1 enrichie + masque + comptabilité + growth =
+  **42/42**.
+
+Statut : §6 terminé. Reste §7 (instrumentation critic) puis §8 (12 critères
++ smoke), sweep v3 VAL toujours en cours.
