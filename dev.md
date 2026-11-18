@@ -2458,3 +2458,61 @@ l'expiration.
 
 Statut : §6 terminé. Reste §7 (instrumentation critic) puis §8 (12 critères
 + smoke), sweep v3 VAL toujours en cours.
+
+## §32 (18 nov) — §7 : le CRITIC devient MESURABLE (EV + calibration)
+
+Le run 500k doit être précédé d'une mesure de **fiabilité du critic**, pas
+seulement de sa loss. Trois défauts qu'une loss qui baisse ne voit pas :
+un critic constant (loss → variance des retours), un critic inversé (loss
+élevée mais « stable »), un critic calibré en moyenne mais faux en queue.
+
+`src/adan_trading_bot/evaluation/critic_diagnostics.py` (PUR numpy, aucune
+dépendance SB3/env) :
+| mesure | définition | lecture |
+|---|---|---|
+| `explained_variance` | 1 − Var(y−ŷ)/Var(y) | 1 = parfait ; 0 = aussi bon que la moyenne ; **< 0 = pire qu'une constante → NO-GO** |
+| `bias` | moyenne(ŷ − y) | > 0 = critic optimiste |
+| `mae` | moyenne\|ŷ − y\| | erreur absolue |
+| `slope` | pente OLS y ~ ŷ | 1 = bonne amplitude ; > 1 = amplitude sous-estimée |
+| `pearson` / `spearman` | corrélation linéaire / de rang | rang = robuste aux queues |
+| `sign_agreement` | part de signes corrects (hors zéros) | un critic qui dit « gain » sur une perte est disqualifiant |
+| `bins` | quantiles de PRÉDICTION, biais par tranche | révèle les défauts localisés (queue haute surestimée) |
+| `returns_to_go` | `G_t = r_t + γ·G_{t+1}`, coupé aux `done` | cibles = retours réalisés, PAS rewards bruts |
+
+Câblage entraînement (OFF par défaut, **aucun effet sur un run existant**) :
+`--critic-diag-steps N` (0 = off) + `--critic-diag-split val` +
+`--critic-diag-bins 10` → à chaque éval, rollout **déterministe borné sur un
+env DÉDIÉ** (jamais l'env d'entraînement, pour ne pas perturber le buffer) ;
+`V(s_t)` lu AVANT l'action ; le rapport est écrit dans la ligne JSONL
+(`critic_diag`) et n'arrête jamais le run (erreur → champ `error`).
+
+Tests : `tests/test_critic_diagnostics.py` **19/19** (EV parfaite/moyenne/
+anti-corrélée/dégénérée ; identité des cibles ; coupure aux frontières ;
+bootstrap final ; biais/pente/accord de signe ; bins à effectifs ~égaux et
+détection d'une queue surestimée ; NaN/inf écartés ; tailles incohérentes →
+ValueError).
+
+## §33 (18 nov) — §8 PRÉ-ENREGISTRÉ : les 12 critères d'acceptation du pré-vol
+
+Règle : **aucun critère n'est interprétable s'il n'a pas de contrôle négatif
+qui l'échoue**. Chaque porte est donc rejouée « à rebours » sur un artefact
+connu mauvais (colonne D) : une porte qui ne sait pas dire NON ne prouve rien.
+
+| # | critère | PASS (seuil écrit AVANT) | instrument | contrôle négatif (doit ÉCHOUER) |
+|---|---|---|---|---|
+| C1 | Chaîne d'action cohérente | sur ≥ 400 pas : `sampled→validated→routed→attempted→result` présent à chaque pas, `validated ∈ 0..3`, 0 refus invisible | `info["action_chain"]`, `action_pipeline_counts` | run pre-§3 (`validated` −1/0 brut, 8 860 refus silencieux) |
+| C2 | Rejeu déterministe | même seed → même hash de trajectoire (reward+équité+chaîne) sur 400 pas ; process NEUF recharge le ckpt et reproduit les 4 intentions | replay subprocess + SHA-256 | trajectoire d'un run non déterministe (hash instable) |
+| C3 | Comptabilité reward | hors kill : \|r − Δequity_net\| ≤ 1e-9 à chaque pas ; Σr = ΣΔpv ; kill = pénalité terminale fixe comptée à part | `ADAN_REWARD_PURE=1` + test conservation | mode shaping pré-§4 (Σr +1,51 vs Δpv −1,17) |
+| C4 | Obs S1 exploitable | `s1_plan_scores` non constante (≥ 99 % de lignes distinctes sur 200 pas), `s1_plan_ctx`(8) et `plan_state`(8) finis, causalité `plan_ts ≤ bar_ts` | tests obs 16/16 + smoke | obs S1 29 lignes/1 500 pas (KL=0 mesuré) |
+| C5 | État position évolutif | MFE/MAE monotones PAR position, horizon ∈ [0,1], excursions conservées à l'expiration du plan, remises à 0 à la clôture | `plan_state[5..7]`, smoke §6 | obs 5 dims (MFE/MAE absents) → 0 détection |
+| C6 | Critic fiable | EV > 0 **ET** \|bias\| < écart-type des retours **ET** pente ∈ [0,5 ; 2] **ET** accord de signe > 0,5 sur le rollout d'éval | `critic_diag` (§32) | critic constant (EV = 0) et critic inversé (EV < 0, accord 0) |
+| C7 | Masquage conforme | 0 action hors masque sur ≥ 200 pas ; flat+plan+gates → {WAIT, ENTER} ; flat sans plan → {WAIT} ; long → {HOLD, EXIT} ; cooldowns jamais masqués | `action_masks()` + test contrat | masque « long → WAIT/ENTER » (violations comptées) |
+| C8 | Compteur de détention | holding médian identique (± 1 pas) entre `_closed_trades_global`, G6 argmax et registre de clôtures ; **compteur remis à zéro à CHAQUE ouverture** (bug des sweeps du 16 nov) | test dédié + drain de trades | compteur non remis à zéro → durées cumulées entre trades |
+| C9 | Couverture données | VAL 5 chunks / TRAIN 10 chunks chronologiques, 0 chevauchement, 1 pas = 1 barre 5m ; sweep ≥ 99 % des barres attendues par chunk | sweep v3 `coverage_frac` | ancien loader (8 chunks = le MÊME slice 87 j) → couverture réelle 0,05 |
+| C10 | Sélectivité / KL | aucun masque de sélectivité sans mandat (EV > 0,004 ET ≥ 100 trades ET même signe 2022/2023) ; sinon KL **dormant** | rapport v3 | appliquer R4 v2 (29 trades, VAL −0,2029) → doit être refusé |
+| C11 | Portes G1–G6 (pré-vol 30k) | G1 ENTER > 0 ; G2 pas de verrou de distribution ; G3 équité mobile ; G4 intégrité ≥ 50 % ; G5 disque ≥ 2 Go ; G6 holding 48 h | `TrainMetrics` (JSONL) | run 55k (HOLD-lock G2) → doit STOP |
+| C12 | Croissance géométrique | identité Σln = ln(S_final/S₀) ; resets sans création de richesse ; DD traverse les resets | `evaluation/growth.py` (13/13) | traiter 80 → 20,5 comme −74 % (sans rebase) → échoue |
+
+Ordre d'exécution du pré-vol : C1→C2→C3→C4→C5→C6→C7→C8 (statique/mécanique),
+puis C9/C10/C12 (mesures), puis C11 (30k pas). **Le feu du patron reste
+requis** : ces critères sont nécessaires, pas suffisants.
