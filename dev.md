@@ -2339,8 +2339,11 @@ VÉRIFICATION (loader VAL, 5 chunks) :
 | 3 | 50 000 | 2023-06-05 21:20 | 2023-11-26 11:55 |
 | 4 | 10 224 | 2023-11-26 12:00 | 2023-12-31 23:55 |
 0 chevauchement, index monotone, alignement 5m/1h/4h = même longueur, et
-**1h réellement horaire** (239 variations de close sur 240 h). TRAIN reste à
-recalculer (le même bug l'affectait).
+**1h réellement horaire** (239 variations de close sur 240 h).
+
+TRAIN aussi recalculé (même bug, même correctif) : **10 chunks**, 49 952 /
+50 000 ×8 / 7 673 barres, **2017-08-20 04:00 → 2021-12-31 23:55**,
+0 chevauchement, index monotone, alignement OK.
 
 ### 4. Perf — l'observation coûtait 71 % du pas (corrigé, bit-exact)
 Profileur (100 pas, chunk VAL 5) : 89 ms/pas dont 63 ms dans
@@ -2379,3 +2382,30 @@ mesure disponible, et ils sont explicitement non réutilisables comme preuve
 - Intégration définitive MaskablePPO : après prototype validé (niveau A
   synthétique + niveau B smoke ADAN).
 - Lean 4 (`adan-formal-verification`) : après stabilisation du MDP.
+
+## §30 (18 nov) — Prototype MaskablePPO PASS + 2 bugs réels trouvés par l'instrumentation
+
+### Prototype (étude, aucune intégration) — `/tmp/opencode/proto_maskable_ppo.py`
+| niveau | contenu | résultat |
+|---|---|---|
+| A — env synthétique | train 1 500 pas + éval masquée + 200 pas `predict(action_masks=…)` | **PASS** : sb3 2.9.0, masques `(2,4)`, **0 action hors masque / 200** |
+| B — smoke env ADAN | 200 pas réels, masque `(1,4)`, contrat patron | **PASS** : **0 violation**, états observés `{flat_wait_enter:78, flat_wait_only:20, long_hold_exit:102}` |
+
+Le niveau B confirme que le contrat « flat+plan+gates → WAIT/ENTER ;
+flat sans plan → WAIT seul ; long → HOLD/EXIT » est bien celui que
+`action_masks()` expose, et que `get_action_masks(venv)` (obligatoire :
+`DummyVecEnv` ne transmet pas `action_masks()`) fonctionne.
+
+### Bug de protocole trouvé au passage (niveau A)
+L'env synthétique ne terminait **jamais** (`done=False`) → `evaluate_policy`
+bouclait indéfiniment (le prototype « tournait » 50 min sans produire de
+sortie). Corrigé par une **troncature à 64 pas** dans l'env d'étude. Leçon
+pour §8 : tout env d'éval doit avoir une borne de pas explicite.
+
+### Bug PRODUIT trouvé au passage (portfolio) — commit `bd24241`
+Dump `faulthandler` : `get_equity()` → `_emergency_reset_if_exploded()` →
+`get_equity()` → … **~500 niveaux de récursion à chaque lecture d'équité**
+(99 102 appels pour 100 pas au profileur). Ne crashait pas : les deux
+`except Exception` avalaient le `RecursionError`. Corrigé (lecture de
+l'attribut brut `self.equity` dans le contrôle d'explosion) →
+**dynamique bit-exacte** (101 pas, 0 différence), tests 26/26.
