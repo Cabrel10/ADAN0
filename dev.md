@@ -2270,3 +2270,112 @@ sans prior. Les tableaux v1 ne sont PAS réutilisés.
 522/602 bloqués). Une REMESURE post-§3 est nécessaire si le patron veut
 re-tester le critère ≥100 trades sur le MDP réel — mais aucun signe ne
 suggère qu'une poche émergerait : aucune règle ne satisfait le mandat.
+
+## §29 (18 nov) — Kelly REJETÉ, croissance géométrique OFFLINE, couverture VAL réparée, sweep v3
+
+### 1. Décisions du patron (18 nov) — ce qui change, ce qui ne change pas
+| sujet | décision | statut implementation |
+|---|---|---|
+| Kelly comme calcul de taille | **REJETÉ** | rien à changer dans le sizing |
+| Demi-Kelly / quart-Kelly | **REJETÉ** | idem |
+| Coefficient θ (manipulation) | **SUPPRIMÉ** | non défini, non mesurable -> retiré |
+| Paliers de capital / risques par palier | **INTANGIBLES** | `ADAN_CAPITAL_TIERS_SIZING` inchangé |
+| Perception / jugement (S1) / décision+dimensionnement (PPO+sizing ADAN) / protection (PRM) | **CONSERVÉS** | inchangé |
+| Reward `mtm_pure` | **CONSERVÉ** | `ADAN_REWARD_PURE=1` inchangé |
+| Croissance logarithmique | **AJOUTÉE en évaluation offline** | `evaluation/growth.py` |
+| Remplacement immédiat de la reward par log-equity | **NON** | mtm_pure reste la référence |
+| Relance 500k sur la base de cette discussion | **NON** | portes §8 + pré-vol 30k |
+
+Règle de conception retenue : **ADAN dimensionne avec son contrat de risque,
+et mesure ensuite sa réussite avec la croissance composée réelle.** Kelly ne
+modifie pas le premier terme ; sa théorie ne sert qu'à mesurer le second.
+
+### 2. Croissance géométrique — module + sémantique (commit `0205138` worktree)
+`src/adan_trading_bot/evaluation/growth.py` (aucune dépendance env/SB3) :
+`growth_metrics(path)`, `trajectory_from_trace(trace)`, `GrowthResult`
+(log-croissance total et par pas, moyenne géométrique, rendement cumulé,
+drawdown shadow, temps en marché, kills/resets).
+
+- Identité vérifiée : `Σ ln(E_t/E_{t-1}) = ln(S_final / S_0)` (sans reset).
+- Cas de contrôle : +50 % puis −50 % → cumul **−25 %**, moyenne géométrique
+  **−13,397 %** (pas −25 % : confusion cumul/moyenne corrigée).
+- **Shadow equity et resets** : un reset économique restaure l'équité
+  initiale — ce n'est PAS une création de richesse. Le reset est un facteur 1
+  + rebase (jamais un saut multiplicatif artificiel) ; le kill compte la
+  perte RÉELLE mesurée pré-reset. Test dédié : sans le rebase, 80 → 22 serait
+  lu comme −72,5 % ; avec rebase, 80 reste 80 et le pas suivant est 22/20,5.
+- Le drawdown shadow **traverse** les resets (pas de remise à zéro).
+- Tests : **13/13** (`tests/test_growth_metrics.py`), y compris cas
+  dégénérés (équité 0/négative → plancher, log jamais +inf ; NaN = pas neutre).
+
+### 3. DÉCOUVERTE — la VAL n'était couverte que sur 87 jours (corrigé)
+Symptôme : sweep v2 « 25 000 pas ≈ 0,3 j ». Diagnostic en trois temps :
+1. la cadence est bien **1 pas = 1 barre 5m** (mesuré : 600 pas → 2,08 j,
+   1 500 pas → 1 500 changements d'horodatage, delta unique 300 s) ;
+2. `load_chunk(chunk_idx)` **ignorait `chunk_idx`** (docstring « non
+   utilisé ») et renvoyait toujours les DERNIÈRES lignes du fichier ;
+3. conséquence : les **8 chunks annoncés étaient le MÊME slice**
+   `2023-10-06 08:00 → 2023-12-31 23:55` (24 960 barres), et le sweep
+   s'arrêtait à la première troncature. La VAL « 2022-2023 » n'existait pas
+   dans les faits.
+
+Correctifs (commit `0205138`) :
+- `_slice_chunk_window()` : découpe **chronologique** sur l'horloge MASTER 5m
+  `[k·T, (k+1)·T[`, TF supérieurs découpés sur la même fenêtre (+ lookback)
+  puis alignement master-clock (ffill causal) ;
+- `_calculate_total_chunks()` : calcul sur le **master 5m** (avant : MAX sur
+  les TF → 8 chunks fantômes pour 5 fenêtres réelles) ;
+- env : `start_chunk_index` explicite = respecté (éval déterministe) ;
+  sinon **curseur d'épisode** (round-robin) — avant, chaque reset repartait
+  au chunk 0 ;
+- `ADAN_CHUNK_LEGACY=1` restaure l'ancien comportement (reproduction).
+
+VÉRIFICATION (loader VAL, 5 chunks) :
+| chunk | barres 5m | début | fin |
+|---|---|---|---|
+| 0 | 49 952 | 2022-01-01 04:00 | 2022-06-23 14:35 |
+| 1 | 50 000 | 2022-06-23 14:40 | 2022-12-14 05:15 |
+| 2 | 50 000 | 2022-12-14 05:20 | 2023-06-05 21:15 |
+| 3 | 50 000 | 2023-06-05 21:20 | 2023-11-26 11:55 |
+| 4 | 10 224 | 2023-11-26 12:00 | 2023-12-31 23:55 |
+0 chevauchement, index monotone, alignement 5m/1h/4h = même longueur, et
+**1h réellement horaire** (239 variations de close sur 240 h). TRAIN reste à
+recalculer (le même bug l'affectait).
+
+### 4. Perf — l'observation coûtait 71 % du pas (corrigé, bit-exact)
+Profileur (100 pas, chunk VAL 5) : 89 ms/pas dont 63 ms dans
+`state_builder.build_observation`, à cause d'un `pd.concat(...).copy()` de la
+frame **entière** (50 000 × 21) à chaque pas et par timeframe, pour ne lire
+qu'une fenêtre de `window_size` lignes.
+- Fix mono-actif : plus de concat/copie ; fenêtre découpée puis copiée
+  localement comme avant. **Bit-exact vérifié** : 101 pas, hash SHA-256 de
+  toutes les observations + reward + équité + chaîne d'action → **0 différence**.
+- Flag d'évaluation `ADAN_EVAL_SKIP_OBS=1` (défaut OFF, jamais en training) :
+  obs construite une fois puis zéros de même forme — les sweeps ne lisent pas
+  l'obs. Dynamique économique **identique** sous flag (101 pas, 0 différence).
+- Débit mesuré : 19 → 25-27 pas/s (fix copie) → **83-95 pas/s** (+flag).
+- Tests après changement : masque 7/7, comptabilité 6/6, growth 13/13 = **26/26**.
+
+### 5. Sweep v3 — toute la VAL, couverture mesurée (en cours)
+`/tmp/opencode/sweep_v3_full_val.py` :
+- itération **chunk par chunk** (`start_chunk_index=k`, `max_chunks_per_episode=1`) ;
+- 6 règles en **lockstep**, reset COLLECTIF à toute terminaison (fenêtre
+  identique par règle) ;
+- seuils **TRAIN-only gelés** (les mêmes que v2, aucun recalcul sur VAL) ;
+- **couverture mesurée** : barres 5m réellement visitées vs index du chunk
+  par règle (fraction, trous, doublons, bornes inter-chunks) ;
+- résultats **incrémentaux** (JSON réécrit après chaque chunk) → un arrêt
+  laisse des résultats partiels exploitables et datés.
+
+Statut : lancé en tâche de fond (VAL, 5 chunks, 6 règles) ; ETA ≈ 4-6 h sur
+cette machine (load externe 7-8 sur 6 cœurs, daemon non contrôlé). **Aucun
+chiffre v3 n'est encore un résultat** : les tableaux v2 restent la seule
+mesure disponible, et ils sont explicitement non réutilisables comme preuve
+économique (fenêtre 87 j, env pre-§3).
+
+### 6. Ce qui reste bloqué
+- Run/relance 500k : **bloqué** jusqu'aux 12 critères §8 + pré-vol 30k.
+- Masque de sélectivité : **aucun** (v2) ; KL **dormant**.
+- Intégration définitive MaskablePPO : après prototype validé (niveau A
+  synthétique + niveau B smoke ADAN).
+- Lean 4 (`adan-formal-verification`) : après stabilisation du MDP.
