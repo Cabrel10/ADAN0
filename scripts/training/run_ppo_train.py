@@ -149,6 +149,123 @@ print(json.dumps({{"intent_counts": counts,
     return json.loads((r.stdout.strip().splitlines() or ["{}"])[-1])
 
 
+def critic_diagnostics_rollout(model, env, steps=512, gamma=0.998,
+                               seed=1729, n_bins=10, policy="critic_policy",
+                               min_nonzero_frac=0.05, checkpoint_step=None,
+                               split="val"):
+    """§7 — mesure du critic sur un env dédié, avec coverage et policy séparés.
+
+    ``masked_random`` est uniquement un coverage probe. ``critic_policy``
+    échantillonne la distribution stochastique PPO conditionnée par le masque
+    et constitue le seul échantillon admissible pour C6.
+    """
+    import numpy as np
+    from adan_trading_bot.evaluation.critic_diagnostics import (
+        critic_report_from_trajectory,
+        critic_reliability_verdict,
+    )
+    values, rewards, dones = [], [], []
+    actions_taken = {0: 0, 1: 0, 2: 0, 3: 0}
+    n_resets = 0
+    rng = np.random.default_rng(int(seed))
+    policy_rng = None
+    try:
+        import torch as th
+        obs, _ = env.reset(seed=seed)
+        for _ in range(int(steps)):
+            # `obs_to_tensor` (et PAS `obs_as_tensor`) : seule cette voie
+            # ajoute la dimension de batch attendue par les extracteurs
+            # Dict (sans elle : « Dimension out of range ... got 1 »).
+            obs_t, _vec = model.policy.obs_to_tensor(obs)
+            with th.no_grad():
+                v = model.policy.predict_values(obs_t)
+            values.append(float(np.asarray(v.detach().cpu().numpy()).reshape(-1)[0]))
+            mask = np.asarray(env.action_masks(), dtype=np.int8).reshape(-1)
+            allowed = np.flatnonzero(mask > 0)
+            if not allowed.size:
+                raise RuntimeError("action mask has no valid actions")
+            if policy == "masked_random":
+                a = int(rng.choice(allowed))
+            elif policy == "critic_policy":
+                with th.no_grad():
+                    distribution = model.policy.get_distribution(
+                        obs_t).distribution
+                    if len(distribution) != 1:
+                        raise ValueError("expected one categorical action head")
+                    probs = distribution[0].probs.reshape(-1)
+                    action_mask = th.as_tensor(mask > 0, device=probs.device)
+                    if probs.numel() != action_mask.numel():
+                        raise ValueError(
+                            "policy action dimension and mask differ")
+                    probs = probs * action_mask
+                    mass = probs.sum()
+                    if not bool(th.isfinite(mass)) or float(mass) <= 0.0:
+                        raise RuntimeError(
+                            "policy assigns no probability to valid actions")
+                    if policy_rng is None:
+                        policy_rng = th.Generator(device=probs.device)
+                        policy_rng.manual_seed(int(seed))
+                    a = int(th.multinomial(
+                        probs / mass, 1, generator=policy_rng).item())
+            else:
+                raise ValueError(f"unknown critic diagnostic policy: {policy}")
+            action = np.asarray([a], dtype=np.int64)
+            actions_taken[a] += 1
+            obs, r, term, trunc, _info = env.step(action)
+            rewards.append(float(r))
+            dones.append(bool(term or trunc))
+            if term or trunc:
+                n_resets += 1
+                obs, _ = env.reset(seed=seed)
+        arr_r = np.asarray(rewards, dtype=np.float64)
+        n_nonzero = int(np.count_nonzero(np.abs(arr_r) > 1e-12))
+        frac_nonzero = (n_nonzero / arr_r.size) if arr_r.size else 0.0
+        last_bootstrap = 0.0
+        if values and not dones[-1]:
+            next_obs_t, _vec = model.policy.obs_to_tensor(obs)
+            with th.no_grad():
+                next_value = model.policy.predict_values(next_obs_t)
+            last_bootstrap = float(
+                np.asarray(next_value.detach().cpu().numpy()).reshape(-1)[0])
+        diag = critic_report_from_trajectory(values, rewards, dones,
+                                             float(gamma),
+                                             last_bootstrap=last_bootstrap,
+                                             n_bins=n_bins)
+        out = diag.as_dict()
+        out.update({
+            "steps": len(values), "n_resets": n_resets,
+            "gamma": float(gamma), "seed": int(seed), "policy": policy,
+            "sampling": ("uniform_under_mask" if policy == "masked_random"
+                         else "ppo_stochastic_distribution_conditioned_on_mask"),
+            "checkpoint_step": checkpoint_step,
+            "checkpoint": f"in_memory_step_{checkpoint_step}",
+            "mdp_version": "v4",
+            "split": split,
+            "n_nonzero_rewards": n_nonzero,
+            "nonzero_reward_frac": round(frac_nonzero, 6),
+            "reward_std": float(np.std(arr_r)) if arr_r.size else 0.0,
+            "n_degenerate_observations_dropped": 0,
+            "actions_taken": actions_taken,
+            # Une trajectoire sans signal n'est PAS un verdict sur le critic.
+            "degenerate": bool(frac_nonzero < float(min_nonzero_frac)
+                               or diag.degenerate_targets),
+            "error": None,
+        })
+        if policy == "critic_policy":
+            out["c6_verdict"] = critic_reliability_verdict(out)
+        return out
+    except Exception as exc:  # pragma: no cover - défensif
+        return {
+            "error": f"{type(exc).__name__}: {exc}"[:300],
+            "steps": len(values), "n": len(values), "n_total": len(values),
+            "n_dropped": 0, "n_degenerate_observations_dropped": 0,
+            "policy": policy, "seed": int(seed), "split": split,
+            "mdp_version": "v4", "checkpoint_step": checkpoint_step,
+            "checkpoint": f"in_memory_step_{checkpoint_step}",
+            "degenerate": True,
+        }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--steps", type=int, default=500000)
@@ -178,6 +295,15 @@ def main() -> int:
                          "(20 pas) — ENTER plan-gated, long-only.")
     ap.add_argument("--ckpt-every", type=int, default=50000)
     ap.add_argument("--eval-every", type=int, default=5000)
+    ap.add_argument("--critic-diag-steps", type=int, default=0,
+                    help="§7 : deux rollouts bornés (coverage et policy PPO, "
+                         "VAL) à chaque éval pour mesurer EV + calibration. "
+                         "0 = OFF "
+                         "(aucun coût, comportement inchangé).")
+    ap.add_argument("--critic-diag-split", default="val",
+                    help="split de l'env dédié au diagnostic critic (jamais "
+                         "l'env d'entraînement)")
+    ap.add_argument("--critic-diag-bins", type=int, default=10)
     ap.add_argument("--s1-scores", default=os.environ.get("S1_SCORES_PATH", ""))
     ap.add_argument("--s1-scores-val", default=os.environ.get(
         "S1_SCORES_VAL_PATH", "data/s1_scores/s1_val_s2718.npz"),
@@ -260,12 +386,22 @@ def main() -> int:
         """
 
         def __init__(self, eval_every, ckpt_every, initial_capital=None,
-                     ent0=0.01, steps_total=500000):
+                     ent0=0.01, steps_total=500000, critic_diag_steps=0,
+                     critic_env_factory=None, critic_diag_gamma=0.998,
+                     critic_diag_bins=10, critic_diag_split="val"):
             super().__init__()
             self.eval_every = eval_every
             self.ckpt_every = ckpt_every
             self.ent0 = float(ent0)          # décroissance ent_coef (instr. n°6)
             self.steps_total = max(1, int(steps_total))
+            # ── §7 : diagnostic critic (OFF par défaut) ──
+            self.critic_diag_steps = int(critic_diag_steps or 0)
+            self.critic_env_factory = critic_env_factory
+            self.critic_diag_gamma = float(critic_diag_gamma)
+            self.critic_diag_bins = int(critic_diag_bins)
+            self.critic_diag_split = str(critic_diag_split)
+            self._coverage_env = None
+            self._critic_env = None
             self.next_eval, self.next_ckpt = eval_every, ckpt_every
             self.ep_rewards, self.ep_lens = [], []
             self.entropy, self.ev = [], []
@@ -708,6 +844,35 @@ def main() -> int:
                     # POPULATION gélés ; entered_by_quartile par fenêtre).
                     "selectivity": _sel,
                 }
+                # ── §7 : critic (EV + calibration) sur env DÉDIÉ (VAL) ──
+                # Jamais l'env d'entraînement : un rollout de diagnostic ne
+                # doit pas perturber le buffer/épisode en cours. OFF par
+                # défaut (critic_diag_steps = 0 → champ absent, run inchangé).
+                if self.critic_diag_steps > 0 and self.critic_env_factory:
+                    try:
+                        if self._coverage_env is None:
+                            self._coverage_env = self.critic_env_factory()
+                        if self._critic_env is None:
+                            self._critic_env = self.critic_env_factory()
+                        extra["coverage_probe"] = critic_diagnostics_rollout(
+                            self.model, self._coverage_env,
+                            steps=self.critic_diag_steps,
+                            gamma=self.critic_diag_gamma,
+                            seed=1729, n_bins=self.critic_diag_bins,
+                            policy="masked_random",
+                            checkpoint_step=step,
+                            split=self.critic_diag_split)
+                        extra["critic_diag"] = critic_diagnostics_rollout(
+                            self.model, self._critic_env,
+                            steps=self.critic_diag_steps,
+                            gamma=self.critic_diag_gamma,
+                            seed=1729, n_bins=self.critic_diag_bins,
+                            policy="critic_policy",
+                            checkpoint_step=step,
+                            split=self.critic_diag_split)
+                    except Exception as _ce:  # pragma: no cover - défensif
+                        extra["critic_diag"] = {
+                            "error": f"{type(_ce).__name__}: {_ce}"[:300]}
                 m = self.snapshot(step, counts, time.time() - t0, extra)
                 with open(metrics_path, "a") as mf:
                     mf.write(json.dumps(m) + "\n")
@@ -860,32 +1025,63 @@ def main() -> int:
               f"({'48h OK' if _mh == THESIS_HORIZON_STEPS else ('historique (non-thèse)' if _mh is None else '!!! RÉGRESSION FUSIBLE PM !!!')})",
               flush=True)
 
-        # PREUVE branchement System One : clé obs présente + série non constante
+        # PREUVE branchement System One : clé obs présente + série non constante.
+        # CORRECTIF 18 nov (constaté en probe §7) : fenêtre de 50 pas TROP
+        # COURTE — la table S1 décide en médiane toutes les 280 min (~56
+        # barres 5m) et la table TRAIN commence à 20:50 alors que le chunk
+        # démarre à 04:00 → 50 pas peuvent tomber entièrement dans UNE ligne
+        # (ou avant la table) et faire échouer à tort la preuve. On échantillonne
+        # jusqu'à observer ≥ 3 lignes distinctes (borne dure 1 200 pas), et on
+        # consigne la mesure (pas de seuil caché).
         report["s1_obs_key_present"] = "s1_plan_scores" in env.observation_space.spaces
         if s1_path:
             obs, _ = env.reset(seed=args.seed)
             series = []
-            for _ in range(50):
+            distinct = set()
+            for _ in range(1200):
+                if isinstance(obs, dict) and "s1_plan_scores" in obs:
+                    row = np.asarray(obs["s1_plan_scores"],
+                                     dtype=np.float64).reshape(-1)
+                    series.append(row.copy())
+                    distinct.add(row.tobytes())
                 a = env.action_space.sample()
                 obs, _r, term, trunc, _info = env.step(a)
-                if isinstance(obs, dict) and "s1_plan_scores" in obs:
-                    series.append(obs["s1_plan_scores"].copy())
                 if term or trunc:
                     obs, _ = env.reset(seed=args.seed + 7)
+                if len(distinct) >= 3:
+                    break
             if series:
                 arr = np.stack(series)
                 report["s1_obs_shape"] = list(arr.shape[-1:]) if arr.ndim == 2 else list(arr.shape[1:])
-                report["s1_obs_non_constant"] = bool(
-                    arr.reshape(len(series), -1).std(axis=0).sum() > 1e-9)
+                report["s1_obs_sampling"] = {
+                    "steps_sampled": int(len(series)),
+                    "distinct_rows": int(len(distinct)),
+                    "window_note": "échantillonnage jusqu'à 3 lignes distinctes "
+                                   "(≤1200 pas) — cadence S1 médiane ~56 barres",
+                }
+                report["s1_obs_non_constant"] = bool(len(distinct) >= 2)
         if s1_path and not report.get("s1_obs_non_constant"):
             raise SystemExit(
                 "Branchement System One non prouvé (obs s1_plan_scores absente "
-                "ou constante) — l'entraînement est REFUSÉ : ne pas présenter "
-                "un 500k sans branchement comme celui qui est demandé")
+                "ou constante sur 1200 pas) — l'entraînement est REFUSÉ : ne "
+                "pas présenter un 500k sans branchement comme celui qui est "
+                f"demandé (mesure: {report.get('s1_obs_sampling')})")
 
         cb = TrainMetrics(args.eval_every, args.ckpt_every,
                           initial_capital=_read_initial_capital(),
-                          ent0=args.ent_coef, steps_total=args.steps)
+                          ent0=args.ent_coef, steps_total=args.steps,
+                          critic_diag_steps=args.critic_diag_steps,
+                          critic_env_factory=(
+                              (lambda: build_env(
+                                  args.s1_scores_val,
+                                  split=args.critic_diag_split))
+                              if (args.critic_diag_steps > 0
+                                  and args.s1_scores_val
+                                  and Path(args.s1_scores_val).exists())
+                              else None),
+                          critic_diag_gamma=args.gamma,
+                          critic_diag_bins=args.critic_diag_bins,
+                          critic_diag_split=args.critic_diag_split)
         model = None
         if args.resume:
             prior = sorted(out_dir.glob("ppo500k_step_*.zip"),
