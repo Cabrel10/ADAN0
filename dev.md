@@ -2470,7 +2470,7 @@ un critic constant (loss → variance des retours), un critic inversé (loss
 dépendance SB3/env) :
 | mesure | définition | lecture |
 |---|---|---|
-| `explained_variance` | 1 − Var(y−ŷ)/Var(y) | 1 = parfait ; 0 = aussi bon que la moyenne ; **< 0 = pire qu'une constante → NO-GO** |
+| `critic_explained_variance` | 1 − Var(G−V)/Var(G), convention SB3 | 1 = parfait ; 0 = aussi bon que la moyenne ; **< 0 = pire qu'une constante → NO-GO** |
 | `bias` | moyenne(ŷ − y) | > 0 = critic optimiste |
 | `mae` | moyenne\|ŷ − y\| | erreur absolue |
 | `slope` | pente OLS y ~ ŷ | 1 = bonne amplitude ; > 1 = amplitude sous-estimée |
@@ -2481,10 +2481,13 @@ dépendance SB3/env) :
 
 Câblage entraînement (OFF par défaut, **aucun effet sur un run existant**) :
 `--critic-diag-steps N` (0 = off) + `--critic-diag-split val` +
-`--critic-diag-bins 10` → à chaque éval, rollout **déterministe borné sur un
-env DÉDIÉ** (jamais l'env d'entraînement, pour ne pas perturber le buffer) ;
-`V(s_t)` lu AVANT l'action ; le rapport est écrit dans la ligne JSONL
-(`critic_diag`) et n'arrête jamais le run (erreur → champ `error`).
+`--critic-diag-bins 10` → à chaque éval, deux rollouts bornés sur un env
+DÉDIÉ (jamais l'env d'entraînement) : `coverage_probe` (aléatoire uniforme
+sous masque, couverture uniquement) et `critic_diag` (distribution PPO
+stochastique conditionnée par le masque, seul échantillon admissible pour C6).
+`V(s_t)` est lu AVANT l'action. Le rapport donne `critic_explained_variance`,
+intercept, effectifs valides/écartés, dégénérescence, métadonnées, bins et les
+autres mesures ; une erreur est conservée dans le JSONL et ne devient pas PASS.
 
 Tests : `tests/test_critic_diagnostics.py` **19/19** (EV parfaite/moyenne/
 anti-corrélée/dégénérée ; identité des cibles ; coupure aux frontières ;
@@ -2503,9 +2506,9 @@ connu mauvais (colonne D) : une porte qui ne sait pas dire NON ne prouve rien.
 | C1 | Chaîne d'action cohérente | sur ≥ 400 pas : `sampled→validated→routed→attempted→result` présent à chaque pas, `validated ∈ 0..3`, 0 refus invisible | `info["action_chain"]`, `action_pipeline_counts` | run pre-§3 (`validated` −1/0 brut, 8 860 refus silencieux) |
 | C2 | Rejeu déterministe | même seed → même hash de trajectoire (reward+équité+chaîne) sur 400 pas ; process NEUF recharge le ckpt et reproduit les 4 intentions | replay subprocess + SHA-256 | trajectoire d'un run non déterministe (hash instable) |
 | C3 | Comptabilité reward | hors kill : \|r − Δequity_net\| ≤ 1e-9 à chaque pas ; Σr = ΣΔpv ; kill = pénalité terminale fixe comptée à part | `ADAN_REWARD_PURE=1` + test conservation | mode shaping pré-§4 (Σr +1,51 vs Δpv −1,17) |
-| C4 | Obs S1 exploitable | `s1_plan_scores` non constante (≥ 99 % de lignes distinctes sur 200 pas), `s1_plan_ctx`(8) et `plan_state`(8) finis, causalité `plan_ts ≤ bar_ts` | tests obs 16/16 + smoke | obs S1 29 lignes/1 500 pas (KL=0 mesuré) |
+| C4 | Obs S1 exploitable | ≥99 % des barres éligibles associées à la dernière ligne S1 disponible ; causalité `plan_ts ≤ bar_ts` partout ; `plan_state` évolue avec l'âge/prix/excursions même si les scores S1 sont réutilisés | préflight C4 couverture + causalité + état enrichi | association S1 manquante, timestamp futur, ou état enrichi constant |
 | C5 | État position évolutif | MFE/MAE monotones PAR position, horizon ∈ [0,1], excursions conservées à l'expiration du plan, remises à 0 à la clôture | `plan_state[5..7]`, smoke §6 | obs 5 dims (MFE/MAE absents) → 0 détection |
-| C6 | Critic fiable | EV > 0 **ET** \|bias\| < écart-type des retours **ET** pente ∈ [0,5 ; 2] **ET** accord de signe > 0,5 sur le rollout d'éval | `critic_diag` (§32) | critic constant (EV = 0) et critic inversé (EV < 0, accord 0) |
+| C6 | Critic fiable | `critic_explained_variance` > 0 **ET** \|bias\| < écart-type des retours **ET** pente ∈ [0,5 ; 2] **ET** accord de signe > 0,5 sur le rollout de la politique PPO | `critic_diag` (§32) | critic constant (EVc = 0) et critic inversé (EVc < 0, accord 0) |
 | C7 | Masquage conforme | 0 action hors masque sur ≥ 200 pas ; flat+plan+gates → {WAIT, ENTER} ; flat sans plan → {WAIT} ; long → {HOLD, EXIT} ; cooldowns jamais masqués | `action_masks()` + test contrat | masque « long → WAIT/ENTER » (violations comptées) |
 | C8 | Compteur de détention | holding médian identique (± 1 pas) entre `_closed_trades_global`, G6 argmax et registre de clôtures ; **compteur remis à zéro à CHAQUE ouverture** (bug des sweeps du 16 nov) | test dédié + drain de trades | compteur non remis à zéro → durées cumulées entre trades |
 | C9 | Couverture données | VAL 5 chunks / TRAIN 10 chunks chronologiques, 0 chevauchement, 1 pas = 1 barre 5m ; sweep ≥ 99 % des barres attendues par chunk | sweep v3 `coverage_frac` | ancien loader (8 chunks = le MÊME slice 87 j) → couverture réelle 0,05 |
@@ -2516,3 +2519,80 @@ connu mauvais (colonne D) : une porte qui ne sait pas dire NON ne prouve rien.
 Ordre d'exécution du pré-vol : C1→C2→C3→C4→C5→C6→C7→C8 (statique/mécanique),
 puis C9/C10/C12 (mesures), puis C11 (30k pas). **Le feu du patron reste
 requis** : ces critères sont nécessaires, pas suffisants.
+
+## §34 (20 nov) — Diagnostic §7 et préflight réel
+
+### Commits du worktree
+- `555eed4` — seuils C4 corrigés : couverture des barres S1 causale (les
+  scores réutilisés ne sont pas un défaut), contrôles négatifs C1/C3/C4/C5/
+  C7/C8/C12 ; robustesse du critic quasi constant.
+- `2a6efde` — sérialisation sans ambiguïté `critic_explained_variance`,
+  intercept, observations totales/valides/écartées, cible dégénérée et
+  verdict C6 appliquant les seuils gelés.
+- `0276778` — contrôles C9/C10/C11 synthétiques, reset manquant détecté en
+  C12 et tolérance explicite d'une barre pour C8.
+- Tests du worktree : `test_critic_diagnostics.py` +
+  `test_preflight_checks.py` **61/61 PASS** (1 warning pandas tiers).
+
+### Probe historique §7 : données manquantes, C6 non statué
+Le répertoire `/tmp/opencode` est vide ; aucun `metrics_eval.jsonl` n'a été
+retrouvé dans ADAN0, le worktree ni `/home/ubuntu/webapp/MORNINGSTAR`.
+Les valeurs rapportées auparavant (500 pas, σ=0 ; 1 000 pas, EV −2,78,
+biais +0,068, σG=0,174) sont donc conservées comme **résultats rapportés,
+non reproductibles ici** : impossible de vérifier leurs bins, pente,
+intercept, effectifs, version MDP ou checkpoint. Le premier est dégénéré
+d'après le compte rendu, pas un verdict C6 ; le second reste une alerte, pas
+une certification.
+
+Le câblage §7 émet maintenant deux traces distinctes : `coverage_probe`
+(masked_random, couverture seulement) et `critic_diag` (distribution PPO
+stochastique conditionnée par le masque, seule source du verdict C6). Le
+critic est mesuré avant l'action, les cibles tronquées sont bootstrapées,
+les générateurs aléatoires du diagnostic sont locaux et reproductibles.
+`critic_diag` sérialise EVc, biais (prédiction−retour), pente/intercept,
+accord de signe, bins/effectifs, valeurs valides/écartées et métadonnées.
+Un smoke synthétique confirme les deux modes et l'exclusion des actions
+masquées ; il ne constitue PAS une mesure d'un checkpoint entraîné.
+
+### Préflight réel VAL
+Commande : `preflight_gates.py --steps 2000 --split val --seed 1729`, données
+S1 absolues `data/s1_scores/s1_val_s2718.npz`
+(SHA-256 `3cfcfd7d...`), worktree `0276778`, flags MDP v4 ON et
+`ADAN_EVAL_SKIP_OBS=0`. Rapport et journal durables :
+`reports/adan_v3/preflight_val.json` et `preflight_val.log`.
+
+| porte | résultat mesuré |
+|---|---|
+| C1 | PASS — 2 000 chaînes, 0 absente/incohérente, 1 kill explicite, 0 refus invisible |
+| C3 | PASS — Σreward = ΣΔequity = −11,569148804630 ; écart 0 |
+| C4 | PASS — 1 523/1 523 barres S1 éligibles associées (100 %), causalité 0 violation ; 41/41 groupes de scores réutilisés ont un état enrichi évolutif |
+| C5 | PASS — 383 pas en position, aucune violation MFE/MAE/horizon |
+| C7 | PASS — 0 action hors masque sur 2 000 |
+| C8 | PASS — 180 clôtures, tolérance préenregistrée ±1 barre |
+| C12 | PASS — 1 kill + 1 reset ; écart d'identité logarithmique 6,66e−16 |
+
+### Rejeu C2
+Deux processus neufs, 400 pas, mêmes seed/données/configuration/commits/
+dépendances et manifeste. Les traces canoniques (masques, actions, hashes
+d'observations, rewards, équité, chaîne et clôtures) ont le même SHA-256 :
+`5d0d31ccbef5aa83b746aa1a0d921c75bb1b03265991fc8867e6d60715adcfd0`,
+0 différence. Le contrôle négatif qui altère le masque au pas 1 échoue bien.
+Captures, manifestes et verdict sont dans `reports/adan_v3/c2_*.json`.
+
+Statut : portes mécaniques mesurées PASS, mais C6 reste **non mesurable sur
+le checkpoint historique** ; C9/C10 attendent le sweep VAL 5/5 et C11 n'a
+pas été exécutée. Aucun pré-vol 30k ni PPO 500k n'a été lancé.
+
+### Sweep v3 — runner durable avant mesure
+Runner et rapport installés sous `scripts/validation/` ; sorties prévues dans
+`reports/adan_v3/` (hors `/tmp`). Le manifeste verrouille commits, données,
+configuration, versions Python/dépendances, seed et seuils TRAIN. Les six
+règles partagent les mêmes environnements temporels en lockstep ; chaque
+chunk est écrit atomiquement, rapporté puis contrôlé avant tout chunk suivant.
+Le runner traite la totalité des barres de chaque chunk (exigence minimale
+gelée : 99 %). Le rapport accepte les métriques non définies sans trade et ne
+publie C9/C10 qu'à 5/5.
+
+Validation pré-lancement : compilation Python OK ; fixture de rapport 0/5
+avec métriques nulles et fixture 5/5 avec C9/C10 OK. Aucun chunk n'a encore
+été exécuté à cette étape ; pas de verdict sweep.
