@@ -2953,3 +2953,52 @@ Tests : **14/14 PASS** (`tests/test_event_trigger_audit.py`), dont le rendu
 PNG et le tableau Markdown sur données synthétiques.
 
 Aucune exécution lancée : sweep v3 toujours en cours (PID 2939054).
+
+## §39 (23 nov) — endpoint trader r48 : le marché paie la clôture, pas le MFE
+
+Test demandé : « si j'achète ici et je ne touche à rien pendant 48 h, à combien
+je vends ? » Ce n'est ni le MFE ni le MAE, c'est un point :
+
+    r48[t] = close[t+576] / close[t] - 1
+
+`scripts/validation/r48_endpoint_val.py` (lecture seule, VAL 2022-2023, entrées
+dont la fenêtre 48 h tient entièrement dans VAL ; TEST scellé). Aucune AUC,
+aucun IC, aucun bootstrap. 4 tests PASS (`tests/test_r48_endpoint.py`).
+
+**Naïf, 209 648 barres** : P(r48 ≥ +1,5 %) = **26,80 %**, P(≥ 0) = 49,97 %,
+moyenne **+0,05 %**, médiane 0,00 %, q25 −1,80 %, q75 +1,68 %.
+Après 0,5 % RT : moyenne **−0,45 %**. Tenir 48 h sans stop n'est pas viable.
+
+**Par année** : 2022 moyenne −0,46 %, 2023 +0,57 %. Le point de sortie est
+presque entièrement expliqué par la dérive de la période, pas par l'état local.
+
+**Conditions (extrait, VAL complet)** :
+
+| Condition | n | P(+1,5 %) | P(≥0) | Moyenne | Médiane |
+|---|---:|---:|---:|---:|---:|
+| Naïf | 209 648 | 26,80 % | 49,97 % | +0,05 % | 0,00 % |
+| drawdown 24 h < −3 % | 36 044 | 32,61 % | 52,21 % | −0,09 % | +0,14 % |
+| range 24 h bas | 42 889 | 28,85 % | 51,53 % | −0,26 % | +0,07 % |
+| range 4 h bas ∩ bull | 9 787 | 26,95 % | 49,42 % | +0,16 % | −0,03 % |
+| compression ATR 1h/24h < 0,7 | 61 598 | 25,42 % | 50,10 % | +0,14 % | 0,00 % |
+| bull (close > MA200 5m) | 103 698 | 26,24 % | 47,91 % | +0,18 % | −0,11 % |
+| bear (close < MA200 5m) | 105 950 | 27,34 % | 51,99 % | −0,07 % | +0,10 % |
+
+Deux constats de trader :
+
+1. **Aucune condition ne déplace durablement le point de sortie.** Le seul
+   filtre qui monte le taux d'atteinte est `drawdown 24 h < −3 %`
+   (+5,8 pts sur VAL, +9,7 pts en 2023), mais il **dégrade la moyenne en 2022**
+   (−0,57 % contre −0,46 % naïf) : c'est un rebond de bear market, pas une
+   ligne. `range 24 h bas` monte le taux (+2,1 pts) mais baisse la moyenne
+   (−0,26 %). La compression ATR baisse le taux (−1,4 pt).
+2. **`MA200_5m` n'est pas un régime.** Elle bascule ~12 fois par jour (16 h de
+   mémoire) : bull et bear donnent le même 26,4 % en 2023 à la 4e décimale.
+   Les vraies poches sont mensuelles (P(+1,5 %) va de 7,9 % en juillet à
+   40,2 % en janvier 2023), donc il faudra un régime multi-jours, pas une MA
+   de 200 barres 5m.
+
+Rappel d'interprétation : 26,8 % de clôtures ≥ +1,5 % n'est pas comparable aux
+45-55 % de « TP +2 % touché » : le MFE ne paie pas, la clôture paie.
+
+Sorties : `reports/adan_event_research/r48_endpoint_val.{json,md}`.
