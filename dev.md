@@ -2817,3 +2817,46 @@ tous les cas.
 - Sorties durables : `reports/adan_v3/research/*.{json,md}`.
 - Aucun run long (500k ou équivalent) sans porte franchie et accord
   explicite.
+
+## §38 (23 nov) — NO-GO définitif sur le pré-vol 30k branché sur s2718
+
+Décision enregistrée pendant le sweep v3, sans le perturber.
+
+**Constat qui clôt le débat pour s2718.** Sur la même population et les mêmes
+lignes (M3) : géométrie seule **0,5728**, `−tp_r` seul **0,5726**, S1
+rapporté **≈ 0,57** ; marché seul **0,5211** (et **0,4820** en 2023, sous le
+hasard) ; ΔAUC(M2−M0) = **−0,0128** [−0,0257 ; +0,0015] par groupes d'état.
+EV nette négative partout, y compris au top 10 % (M0 : −0,193 R en 2022,
+−0,087 R en 2023).
+
+Conséquence : un pré-vol de 30 000 pas sur le MDP v4 alimenté par s2718
+reviendrait à faire apprendre à PPO une table de `−tp_r` dont l'EV est
+négative à toute couverture. **Annulé.**
+
+**Portée exacte de la décision.** Elle est close pour *cette* population de
+plans et *ce* signal : s2718 n'a pas démontré d'information de marché
+au-delà de la géométrie des barrières. Elle ne prouve pas qu'aucun signal de
+marché existe sous une autre définition d'événement — c'est précisément
+l'objet du chantier suivant.
+
+**Ce que cela change dans §8.** C6 (critic fiable) et C11 (pré-vol 30k) sont
+**retirés du chemin critique de s2718** : ils seront redéfinis pour le
+nouveau contrat, pas mesurés sur un signal invalidé. C1–C5, C7, C8, C12
+restent acquis au dossier v4. C9/C10 restent à publier à 5/5 pour la
+traçabilité de l'expérience en cours — le sweep n'est ni interrompu ni
+modifié.
+
+**Chantier suivant (après 5/5, lecture seule sur TRAIN/VAL existants).**
+Audit de déclencheurs primaires causaux à **barrière unique normalisée ATR**
+(tp_r constant ⇒ le raccourci `−tp_r` disparaît par construction) :
+- déclencheurs : CUSUM normalisé volatilité (grille §37), expansion de
+  volatilité, structure 1h/4h ; espacement minimal pour borner κ ;
+- mesures par année (TRAIN, puis VAL 2022 et VAL 2023 **séparément**) :
+  N d'événements, N_eff / unicité, taux TP_FIRST, EV brute et **EV nette**
+  après coûts, et gain résiduel vs baseline géométrique ;
+- seuils calibrés en walk-forward **TRAIN uniquement** ; VAL = diagnostic ;
+  TEST scellé ; tests multiples déclarés et corrigés (BH 5 %) ;
+- aucun run long, aucun PPO, aucun réentraînement de s2718.
+
+Le mandat détaillé est attendu du patron ; aucun processus lourd ne sera
+lancé avant la fin du sweep.
