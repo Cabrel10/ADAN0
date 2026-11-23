@@ -2747,11 +2747,14 @@ remplace pas le contrat MDP v4 (sweep v3 en cours) : il le suit.
 ### 37.2 Événements (E) — étape 1
 Candidats, tous causaux (calculés sur les barres ≤ t, exécution à l'open t+1) :
 - **E0** : événements actuels du `plan_dataset` (référence).
-- **E1** : CUSUM sur le log-prix, normalisé par volatilité glissante :
-  `S_t = max(0, S_{t-1} + (r_t − μ)/σ_t)` (et symétrique) ; déclenchement
-  quand `S_t ≥ h`. Grille : `h ∈ {0,5 ; 1 ; 1,5 ; 2 ; 2,5 ; 3}`,
-  `σ` sur `{1h ; 4h ; 24h}` (12 configurations). Le seuil **2 %** de la
-  littérature n'est pas un défaut : il est testé comme les autres.
+- **E1_down** et **E1_up** : CUSUM sur le log-prix, normalisé par volatilité
+  glissante, **séparé par signe** (deux physiques opposées : flush baissier
+  → achat bas ; impulsion haussière → momentum). `S_t = max(0, S_{t-1} +
+  (r_t − μ)/σ_t)` pour `E1_up`, `S_t = min(0, S_{t-1} + (r_t − μ)/σ_t)` pour
+  `E1_down` ; déclenchement quand `|S_t| ≥ h`. Grille : `h ∈ {1,0 ; 1,5 ;
+  2,0 ; 2,5}`, `σ` sur `{4h ; 24h}` (8 configurations par signe). Le seuil
+  **2 %** de la littérature n'est pas un défaut : il est testé comme les
+  autres. Un CUSUM non signé est interdit : il mélangerait les deux.
 - **E2** : filtre structurel simple, sans indicateur propriétaire :
   cassure de Donchian(96 barres) confirmée par expansion de volatilité
   (`ATR14/ATR50 ≥ q75` TRAIN) ou par compression préalable
@@ -2767,18 +2770,34 @@ Le choix entre E0/E1/E2 ne se fait **pas** sur l'AUC : il se fait sur l'EV
 nette hors échantillon obtenue à l'étape 3, à couverture et coûts identiques.
 
 ### 37.3 Plans (P) — étape 2
-Tous les plans d'un événement sont ancrés au même `event_id` et au même
-prix d'entrée (open de la barre suivante). Géométries :
-- `SL ∈ {1,0 ; 1,5 ; 2,0 ; 2,5} × ATR14` ;
-- `TP_r ∈ {1,5 ; 2,0 ; 3,0}` ;
-- horizon fixe 576 barres (48 h), identique au contrat actuel.
-Soit 12 plans/événement (contre ~8 aujourd'hui). Le nombre de plans n'est
-plus une pseudo-augmentation d'échantillon : l'unité d'inférence est
-l'`event_id`, et tout bootstrap/CV se fait par blocs d'`event_id`.
+**Résolution de la contradiction §37/§38 (23 nov).** La phase d'identification
+utilise **une seule géométrie ATR-bornée par événement**, avec `TP_r` constant
+par configuration : `SL = clip(1,5 × ATR_1h, 1,667 %, 3,0 %)`, horizon 576
+barres. Avec `TP_r` constant, la géométrie se réduit à `sl_pct` (1-D) et le
+raccourci `−tp_r` disparaît par construction. Le plancher 1,667 % vient de
+`FEES_R_MAX = 0,30` à 0,5 % RT (`0,005 / 0,30`).
+
+La grille à 12 plans par événement (`SL ∈ {1,0 ; 1,5 ; 2,0 ; 2,5} × ATR`,
+`TP_r ∈ {1,5 ; 2,0 ; 3,0}`) n'est **pas** utilisée dans le même jeu
+d'entraînement : elle ne revient qu'après démonstration d'un `ΔAUC > 0`
+résiduel au-dessus de la baseline 1-D, et reste analysée par `event_id`.
+
+**Correction technique mesurée :** `ATR_5m` est inutilisable comme base de SL.
+Sur TRAIN, `1,5 × ATR_5m` a une médiane de **0,40 %** (q95 1,19 %) : tout
+serait écrêté au plancher 1,667 %, la géométrie deviendrait constante et
+`FEES_R_MAX` serait violé par construction. Le contrat ADAN utilise
+`ATR_1h` (`SL_MIN = max(1,2 %, 1,0 × ATR_1h)`,
+`SL_MAX = min(3,0 %, 2,5 × ATR_1h)`) : c'est cette référence qui est retenue,
+avec `1,5 × ATR_1h` comme multiplicateur.
 
 Libellés : `TP_FIRST`, `SL_FIRST`, `TIMEOUT` + `NET_RETURN` en R, coûts
 comptés une seule fois (2 bps/côté dans les prix de fill + seuil de frais
 0,004 tel que déjà appliqué). Conventions d'exécution inchangées.
+
+**Unité d'inférence = `event_id`.** Même quand plusieurs géométries sont
+évaluées, elles ne sont jamais additionnées : splits purgés, embargo ≥ 576
+barres, bootstrap par blocs d'`event_id`. C'est la leçon directe de M1
+(`κ = 65,96`, `N_eff = 689`).
 
 ### 37.4 Méta-modèle de qualité (Q) — étape 3
 - Cible 3 classes + régression du rendement conditionnel au timeout.
@@ -2860,3 +2879,39 @@ Audit de déclencheurs primaires causaux à **barrière unique normalisée ATR**
 
 Le mandat détaillé est attendu du patron ; aucun processus lourd ne sera
 lancé avant la fin du sweep.
+
+## §38 bis (23 nov) — mandat Brique A/B reçu et outillé, exécution après 5/5
+
+Mandat retenu : `Event Trigger → baseline 1-D → méta-modèle`, en lecture seule
+sur les parquets existants, un seul processus léger, après la fin du sweep v3.
+
+**Corrections de protocole appliquées.**
+1. Contradiction §37 (12 géométries) / §38 (barrière unique) levée : la phase
+   d'identification utilise **une géométrie par événement**, `TP_r` constant
+   par configuration (`TP_r ∈ {1,0 ; 1,5}`). La grille à 12 plans n'est pas
+   mélangée au même jeu d'entraînement ; elle revient seulement après un
+   `ΔAUC > 0` résiduel.
+2. CUSUM **séparé par signe** : `E1_down` (flush → achat bas) et `E1_up`
+   (impulsion), grilles `h ∈ {1,0 ; 1,5 ; 2,0 ; 2,5}` × `σ ∈ {4h ; 24h}`.
+3. Correction technique mesurée avant exécution : `SL = clip(1,5 × ATR_5m,
+   1,667 %, 3 %)` est dégénéré (`1,5 × ATR_5m` médian = 0,40 % sur TRAIN →
+   100 % écrêté, géométrie constante, `FEES_R_MAX` violé). Le contrat ADAN
+   utilise `ATR_1h` ; le multiplicateur retenu est `1,5 × ATR_1h`
+   (médiane 1,74 %, 45 % au plancher, donc variation réelle).
+
+**Famille déclarée avant tout résultat** : 38 configurations
+(19 déclencheurs × 2 `TP_r`), densité recevable `[0,5 ; 15]` événements/jour
+sur TRAIN seul, espacement minimal 48 barres, horizon 576, embargo 576,
+BH 5 %, bootstrap par blocs de jours, TEST scellé (`< 2024-01-01`).
+`atr_pct` et `bb_width` sont exclus de M1 : ce sont des niveaux de volatilité
+dont dépend `SL`, les laisser dans M1 permettrait de reconstruire la géométrie.
+
+**Livrables.** `scripts/validation/event_trigger_audit.py` (pipeline complet,
+`--limit-bars` pour le smoke, `--skip-gbdt`) et
+`tests/test_event_trigger_audit.py` — **8/8 PASS** (pas de fuite au-delà de
+l'horizon, SL plancher/plafond, TP/SL/timeout et ambiguïté SL-first, CUSUM
+signé, unicité/N_eff, BH, exclusion des niveaux de volatilité de M1).
+Sorties prévues : `reports/adan_event_research/` (mandat long retenu ;
+l'ancienne mention `adan_v4_events` est superseded).
+
+Aucune exécution lancée : le sweep v3 (PID 2939054) garde la machine.
