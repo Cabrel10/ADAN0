@@ -2915,3 +2915,41 @@ Sorties prévues : `reports/adan_event_research/` (mandat long retenu ;
 l'ancienne mention `adan_v4_events` est superseded).
 
 Aucune exécution lancée : le sweep v3 (PID 2939054) garde la machine.
+
+## §38 ter (23 nov) — objectif corrigé : TP FIXE +1,5 %, pas 1R ni 1,5R
+
+Le mandat corrige la définition du trade : ADAN choisit **où poser une ligne
+d'entrée**, puis le marché a 48 h pour clôturer 1,5 % au-dessus.
+
+    TP_PRICE = ENTRY_PRICE × 1,015          (fixe, en prix)
+    SL       = clip(1,5 × ATR_1h, 1,667 %, 3,0 %)   (variable distincte)
+    HORIZON  = 576 barres 5m
+
+Conséquence arithmétique : `tp_r = 1,5 % / sl_pct ∈ [0,5 ; 0,9]`. Ce n'est ni
+1R ni 1,5R. Le taux de réussite d'équilibre est
+`p* = (1 + fee_R) / (1 + tp_r)` avec `fee_R = 0,5 % / sl_pct` :
+**68,4 % à SL = 1,667 %**, **77,8 % à SL = 3 %**. D'où l'obligation de
+regarder les pertes et le MAE, pas seulement le taux d'atteinte.
+
+**Corrections dans `event_trigger_audit.py`.**
+- `label_fixed_tp` : target = entrée × 1,015 ; stop = entrée × (1 − sl).
+- Séparation explicite **contact intrabougie** (`TIME_TO_TP`, high ≥ target)
+  et **clôture** (`TIME_TO_TP_CLOSE`, close ≥ target) : un high qui touche
+  101,50 ne vaut pas une clôture au-dessus.
+- Issue exécutable = TP-first si le contact précède le SL ; ambiguïté
+  intrabougie → SL-first.
+- MAE/MFE **censurés à la sortie effective** ; timeout = close de la barre
+  576, avec statistique « timeout clôturé au-dessus de l'entrée ».
+- Vue trader : Naïf E0, Naïf exécutable (une position à la fois), sélection
+  brute, sélection M2, M2 exécutable, et **échantillon aléatoire de même
+  taille** (200 tirages, IC95). Résultats 2022 et 2023 séparés, en % et en $
+  sur notionnel 100 $, frais 0,5 % RT et 0,2 % RT.
+- Rendu : `naive_vs_selected_overview.png` (capital cumulé + nuage MAE/MFE)
+  et `sample_trades_candles.png` (2 naïfs + 3 sélectionnés sur bougies,
+  ligne d'entrée, TP, SL, fenêtre 48 h, sortie).
+- Famille déclarée réduite à **19 configurations** (le TP n'est plus un axe).
+
+Tests : **14/14 PASS** (`tests/test_event_trigger_audit.py`), dont le rendu
+PNG et le tableau Markdown sur données synthétiques.
+
+Aucune exécution lancée : sweep v3 toujours en cours (PID 2939054).

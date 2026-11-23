@@ -1,13 +1,14 @@
-"""Tests unitaires de l'audit Event Trigger (Brique A/B).
+"""Tests unitaires de l'audit Event Trigger (TP fixe +1,5 %).
 
-Aucun accès aux gros parquets : tout est synthétique. Ces tests verrouillent
-les propriétés qui rendent l'audit interprétable :
-  - pas de fuite : modifier le futur au-delà de l'horizon ne change pas le label ;
-  - barrière unique : SL écrêté au plancher FEES_R_MAX et au plafond contrat ;
-  - sémantique des labels : TP-first, SL-first, timeout, ambiguïté SL-first ;
-  - CUSUM séparé par signe (aucun mélange down/up) ;
-  - unicité/N_eff : les fenêtres chevauchantes ne comptent pas double ;
-  - BH : monotonie et contrôle.
+Tout est synthétique : aucun accès aux gros parquets. Ces tests verrouillent
+les propriétés qui rendent la lecture « trader » interprétable :
+  - TP = entrée × 1,015 (et non 1R / 1,5R) ;
+  - contact intrabougie vs clôture au-dessus du TP ;
+  - SL-first en cas d'ambiguïté intrabougie ;
+  - pas de fuite au-delà de l'horizon ;
+  - séquence exécutable sans position simultanée ;
+  - CUSUM séparé par signe ;
+  - unicité/N_eff et BH.
 """
 from __future__ import annotations
 
@@ -23,14 +24,13 @@ sys.path.insert(0, str(ROOT / "scripts" / "validation"))
 
 import event_trigger_audit as audit  # noqa: E402
 
+ATR_FOR_SL_2PCT = 0.02 / audit.SL_ATR_MULT
+
 
 def _bars(o, h, l, c, atr_frac=None):
-    o = np.asarray(o, dtype=float)
-    h = np.asarray(h, dtype=float)
-    l = np.asarray(l, dtype=float)
-    c = np.asarray(c, dtype=float)
+    o, h, l, c = (np.asarray(x, dtype=float) for x in (o, h, l, c))
     n = len(o)
-    atr = np.full(n, 0.02) if atr_frac is None else np.asarray(atr_frac, float)
+    atr = np.full(n, ATR_FOR_SL_2PCT) if atr_frac is None else np.asarray(atr_frac, float)
     idx = pd.date_range("2020-01-01", periods=n, freq="5min")
     return audit.Bars(idx=idx, ts=idx.to_numpy("datetime64[ns]").astype(np.int64),
                       o=o, h=h, l=l, c=c, v=np.ones(n), atr_frac=atr,
@@ -38,78 +38,99 @@ def _bars(o, h, l, c, atr_frac=None):
 
 
 def test_sl_clip_floor_and_cap():
-    atr = np.array([0.001, 0.005, 0.012, 0.05])
-    sl = audit.sl_pct_from_atr(atr)
+    sl = audit.sl_pct_from_atr(np.array([0.001, 0.005, 0.012, 0.05]))
     assert sl[0] == pytest.approx(audit.SL_FLOOR)
     assert sl[1] == pytest.approx(audit.SL_FLOOR)
     assert sl[2] == pytest.approx(1.5 * 0.012)
     assert sl[3] == pytest.approx(audit.SL_CAP)
-    # FEES_R_MAX respecté par construction
     assert (audit.FEES_RT_MAIN / sl <= audit.FEES_R_MAX + 1e-12).all()
 
 
-def test_label_tp_first_sl_first_timeout(monkeypatch):
-    monkeypatch.setattr(audit, "HORIZON", 4)
+def test_tp_is_fixed_price_not_r_multiple():
+    b = _bars([100] * 6, [100] * 6, [100] * 6, [100] * 6)
+    out = audit.label_fixed_tp(b, np.array([0]), 0.005, horizon=4)
+    assert out.loc[0, "target"] == pytest.approx(100 * 1.015)
+    assert out.loc[0, "stop"] == pytest.approx(98.0)
+    # tp_r varie avec le SL : ici 1,5 % / 2 % = 0,75, ni 1,0 ni 1,5
+    assert out.loc[0, "tp_r"] == pytest.approx(0.015 / 0.02)
 
-    # TP first : high perce 103 (target = 100 + 1.5*2), low ne touche pas 98
-    b = _bars([100] * 8, [100, 104, 100, 100, 100, 100, 100, 100],
-              [100, 99, 100, 100, 100, 100, 100, 100], [100] * 8,
-              atr_frac=[0.02 / 1.5] * 8)
-    out = audit.label_events(b, np.array([0]), 1.5, 0.005)
+
+def test_tp_first_sl_first_timeout():
+    # TP-first : high 102 > 101,5 ; low ne touche pas 98
+    b = _bars([100] * 8, [100, 102, 100, 100, 100, 100, 100, 100],
+              [100, 100, 100, 100, 100, 100, 100, 100], [100] * 8)
+    out = audit.label_fixed_tp(b, np.array([0]), 0.005, horizon=4)
     assert out.loc[0, "Y_TP_FIRST"] == 1
-    assert out.loc[0, "NET_RETURN"] == pytest.approx(1.5 - 0.005 / 0.02)
+    assert out.loc[0, "NET_PCT"] == pytest.approx(0.015 - 0.005)
 
-    # SL first : low perce 98
-    b = _bars([100] * 8, [100, 100, 100, 100, 100, 100, 100, 100],
-              [100, 97, 100, 100, 100, 100, 100, 100], [100] * 8,
-              atr_frac=[0.02 / 1.5] * 8)
-    out = audit.label_events(b, np.array([0]), 1.5, 0.005)
+    # SL-first : low 97 < 98, high n'atteint pas 101,5
+    b = _bars([100] * 8, [100] * 8, [100, 97, 100, 100, 100, 100, 100, 100],
+              [100] * 8)
+    out = audit.label_fixed_tp(b, np.array([0]), 0.005, horizon=4)
     assert out.loc[0, "Y_SL_FIRST"] == 1
-    assert out.loc[0, "NET_RETURN"] == pytest.approx(-1.0 - 0.005 / 0.02)
+    assert out.loc[0, "NET_PCT"] == pytest.approx(-0.02 - 0.005)
 
-    # Timeout : rien n'est touché, sortie au close de la barre horizon
-    c = [100, 100, 100, 100, 101, 100, 100, 100]
-    b = _bars([100] * 8, [100.5] * 8, [99.5] * 8, c, atr_frac=[0.02 / 1.5] * 8)
-    out = audit.label_events(b, np.array([0]), 1.5, 0.005)
+    # Timeout : sortie au close de la barre horizon
+    b = _bars([100] * 8, [100.5] * 8, [99.5] * 8,
+              [100, 100, 100, 100, 101, 100, 100, 100])
+    out = audit.label_fixed_tp(b, np.array([0]), 0.005, horizon=4)
     assert out.loc[0, "TIMEOUT"] == 1
-    assert out.loc[0, "NET_RETURN"] == pytest.approx((101 - 100) / 2 - 0.25)
+    assert out.loc[0, "NET_PCT"] == pytest.approx(0.01 - 0.005)
+    assert out.loc[0, "EXIT_PRICE"] > out.loc[0, "entry"]
 
 
-def test_same_bar_ambiguity_is_sl_first(monkeypatch):
-    monkeypatch.setattr(audit, "HORIZON", 4)
-    b = _bars([100] * 8, [100, 104, 100, 100, 100, 100, 100, 100],
-              [100, 97, 100, 100, 100, 100, 100, 100], [100] * 8,
-              atr_frac=[0.02 / 1.5] * 8)
-    out = audit.label_events(b, np.array([0]), 1.5, 0.005)
+def test_contact_vs_close_are_distinct():
+    # High touche 101,6 mais la clôture reste à 101,0 (< 101,5)
+    b = _bars([100] * 8, [100, 101.6, 101.0, 101.0, 101.0, 101.0, 101.0, 101.0],
+              [100] * 8, [100, 101.0, 101.0, 101.0, 101.0, 101.0, 101.0, 101.0])
+    out = audit.label_fixed_tp(b, np.array([0]), 0.005, horizon=4)
+    assert out.loc[0, "TP_CONTACT"] == 1
+    assert out.loc[0, "TP_CLOSE"] == 0
+    assert out.loc[0, "TIME_TO_TP"] == 1
+    assert out.loc[0, "TIME_TO_TP_CLOSE"] == 0
+
+
+def test_same_bar_ambiguity_is_sl_first():
+    b = _bars([100] * 8, [100, 102, 100, 100, 100, 100, 100, 100],
+              [100, 97, 100, 100, 100, 100, 100, 100], [100] * 8)
+    out = audit.label_fixed_tp(b, np.array([0]), 0.005, horizon=4)
     assert out.loc[0, "Y_SL_FIRST"] == 1
     assert out.loc[0, "Y_TP_FIRST"] == 0
 
 
-def test_no_lookahead_beyond_horizon(monkeypatch):
-    monkeypatch.setattr(audit, "HORIZON", 4)
+def test_no_lookahead_beyond_horizon():
     o = [100] * 10
     h = [100, 101, 100, 100, 100, 100, 100, 100, 100, 100]
     l = [100, 99, 100, 100, 100, 100, 100, 100, 100, 100]
     c = [100] * 10
-    a = audit.label_events(_bars(o, h, l, c), np.array([0]), 1.5, 0.005)
-    h2 = list(h)
-    h2[6] = 999.0  # strictement après pos+1+HORIZON = 5
-    l2 = list(l)
+    a = audit.label_fixed_tp(_bars(o, h, l, c), np.array([0]), 0.005, horizon=4)
+    h2, l2 = list(h), list(l)
+    h2[6] = 999.0   # strictement après pos + 1 + horizon = 5
     l2[7] = 1.0
-    b = audit.label_events(_bars(o, h2, l2, c), np.array([0]), 1.5, 0.005)
+    b = audit.label_fixed_tp(_bars(o, h2, l2, c), np.array([0]), 0.005, horizon=4)
     pd.testing.assert_frame_equal(a, b)
+
+
+def test_executable_sequence_skips_overlap():
+    df = pd.DataFrame({
+        "pos": [0, 10, 60],
+        "EXIT_POS": [50, 60, 100],
+        "NET_PCT": [0.01, 0.02, 0.03],
+    })
+    kept = audit.executable_sequence(df)
+    assert kept["pos"].tolist() == [0, 60]
 
 
 def test_cusum_sign_separation():
     n = 600
     r = np.zeros(n)
-    r[100:120] = -0.01          # flush baissier
-    r[400:420] = +0.01          # impulsion haussière
+    r[100:120] = -0.01
+    r[400:420] = +0.01
     price = 100 * np.exp(np.cumsum(r))
     idx = pd.date_range("2020-01-01", periods=n, freq="5min")
     bars = audit.Bars(idx=idx, ts=idx.to_numpy("datetime64[ns]").astype(np.int64),
                       o=price, h=price * 1.001, l=price * 0.999, c=price,
-                      v=np.ones(n), atr_frac=np.full(n, 0.02),
+                      v=np.ones(n), atr_frac=np.full(n, ATR_FOR_SL_2PCT),
                       feats=pd.DataFrame(index=idx))
     down = audit.cusum_events(bars, 2.0, 24, "down")
     up = audit.cusum_events(bars, 2.0, 24, "up")
@@ -120,24 +141,91 @@ def test_cusum_sign_separation():
 
 
 def test_uniqueness_and_n_eff():
-    n = 1200
-    positions = np.array([0, 100])
-    u = audit.uniqueness(positions, n)
+    u = audit.uniqueness(np.array([0, 100]), 1200)
     assert u["kappa_max"] == 2
     assert 1.0 < u["n_eff"] < 2.0
     assert u["mean_uniqueness"] == pytest.approx(0.587, abs=0.01)
 
 
 def test_bh_monotone_and_control():
-    q = audit.bh([0.001, 0.02, 0.5])
-    assert q == pytest.approx([0.003, 0.03, 0.5])
+    assert audit.bh([0.001, 0.02, 0.5]) == pytest.approx([0.003, 0.03, 0.5])
     q2 = audit.bh([0.001, np.nan, 0.5])
     assert q2[0] == pytest.approx(0.002)
     assert np.isnan(q2[1])
 
 
+def test_random_baseline_same_n():
+    n = 2000
+    idx = pd.date_range("2020-01-01", periods=n, freq="5min")
+    price = 100 * np.exp(np.cumsum(np.random.default_rng(0).normal(0, 0.001, n)))
+    bars = audit.Bars(idx=idx, ts=idx.to_numpy("datetime64[ns]").astype(np.int64),
+                      o=price, h=price * 1.002, l=price * 0.998, c=price,
+                      v=np.ones(n), atr_frac=np.full(n, ATR_FOR_SL_2PCT),
+                      feats=pd.DataFrame(index=idx))
+    out = audit.random_baseline(bars, 10, "2020-01-01", "2020-01-03", 0.005, reps=3)
+    assert "tp_first_rate" in out
+    assert np.isfinite(out["tp_first_rate"]["mean"])
+    assert out["tp_first_rate"]["ci95"][0] <= out["tp_first_rate"]["ci95"][1]
+
+
 def test_m1_excludes_geometry_levels():
-    # atr_pct et bb_width encodent le niveau de volatilité dont SL dépend.
     assert any(tok in "1h.atr_pct" for tok in audit.EXCLUDE_M1)
     assert any(tok in "5m.bb_width_20_2" for tok in audit.EXCLUDE_M1)
     assert not any(tok in "5m.volatility_ratio_14_50" for tok in audit.EXCLUDE_M1)
+
+
+def _trade_frame(positions=(0, 200)):
+    rows = []
+    for i, p in enumerate(positions):
+        rows.append({
+            "pos": p, "ts": pd.Timestamp("2022-03-01") + pd.Timedelta(minutes=5 * p),
+            "entry": 100.0, "target": 101.5, "stop": 98.0, "sl_pct": 0.02,
+            "EXIT_POS": p + 20, "EXIT_PRICE": 101.5 if i % 2 == 0 else 98.0,
+            "Y_TP_FIRST": int(i % 2 == 0), "Y_SL_FIRST": int(i % 2 == 1),
+            "TIMEOUT": 0, "TP_CONTACT": int(i % 2 == 0), "TP_CLOSE": int(i % 2 == 0),
+            "Y_CLOSE_FIRST": int(i % 2 == 0), "TIME_TO_TP": 20 if i % 2 == 0 else 0,
+            "TIME_TO_TP_CLOSE": 20 if i % 2 == 0 else 0, "TIME_TO_SL": 0 if i % 2 == 0 else 20,
+            "MAE_PCT": 0.004, "MFE_PCT": 0.016,
+            "GROSS_PCT": 0.015 if i % 2 == 0 else -0.02,
+            "NET_PCT": 0.010 if i % 2 == 0 else -0.025,
+            "NET_R": 0.5 if i % 2 == 0 else -1.25,
+            "tp_r": 0.75, "u": 1.0, "config": "x", "event_id": f"x#{p}",
+        })
+    return pd.DataFrame(rows)
+
+
+def test_plots_render(tmp_path, monkeypatch):
+    n = 900
+    price = np.linspace(100, 110, n)
+    idx = pd.date_range("2022-03-01", periods=n, freq="5min")
+    bars = audit.Bars(idx=idx, ts=idx.to_numpy("datetime64[ns]").astype(np.int64),
+                      o=price, h=price * 1.002, l=price * 0.998, c=price,
+                      v=np.ones(n), atr_frac=np.full(n, ATR_FOR_SL_2PCT),
+                      feats=pd.DataFrame(index=idx))
+    df = _trade_frame()
+    monkeypatch.setattr(audit, "OUT", tmp_path)
+    audit._plot_overview(tmp_path / "overview.png", df, df, "test")
+    audit._plot_candles(tmp_path / "candles.png", bars, df, df)
+    assert (tmp_path / "overview.png").stat().st_size > 1000
+    assert (tmp_path / "candles.png").stat().st_size > 1000
+
+
+def test_markdown_render(tmp_path, monkeypatch):
+    monkeypatch.setattr(audit, "OUT", tmp_path)
+    stats = audit.trade_stats(_trade_frame(), 30.0)
+    trader = {
+        "naive": {"val_all": stats, "val_2022": stats, "val_2023": stats,
+                  "exec_2022": stats, "exec_2023": stats},
+        "selected_raw_2022": stats, "selected_m2_2022": stats,
+        "selected_m2_2022_exec": stats,
+        "selected_raw_2023": stats, "selected_m2_2023": stats,
+        "selected_m2_2023_exec": stats,
+        "random_same_n_2022": {"tp_first_rate": {"mean": 0.5, "ci95": [0.4, 0.6]}},
+    }
+    summary = {"generated_utc": "now", "configs": [
+        {"config": "E1_down|h=2.0", "delta_auc_M2_M0_val":
+         {"delta_auc": 0.01, "ci95": [0.001, 0.02]}, "bh_q": 0.03}]}
+    audit._write_markdown(summary, trader, "E1_down|h=2.0", trader["naive"])
+    text = (tmp_path / "event_trigger_audit.md").read_text()
+    assert "2022" in text and "2023" in text
+    assert "Naïf exécutable" in text

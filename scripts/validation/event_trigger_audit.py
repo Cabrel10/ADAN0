@@ -1,24 +1,26 @@
 #!/usr/bin/env python
-"""ADAN — Brique A/B : Event Trigger → baseline 1-D → méta-modèle.
+"""ADAN — Brique A/B : niveau d'entrée, TP fixe +1,5 %, vue trader.
 
-Audit de recherche, lecture seule, post-sweep v3. Répond à une seule
-question : un déclencheur causal + les features de marché actuelles
-contiennent-ils un signal résiduel AU-DESSUS de la géométrie des barrières ?
+Problème posé (mandat du 23 nov) : ADAN choisit OÙ poser une ligne d'entrée,
+puis laisse le marché jusqu'à 48 h pour clôturer au moins 1,5 % au-dessus.
 
-Décisions de protocole (dev.md §37/§38, gelées avant exécution) :
-  - une seule géométrie ATR-bornée par événement, TP_r CONSTANT par
-    configuration (le raccourci -tp_r disparaît par construction) ;
-  - SL = clip(1,5 × ATR_1h canonique, 1,667 %, 3,0 %) ; le plancher vient de
-    FEES_R_MAX = 0,30 à 0,5 % RT. ATR_5m est rejeté : 1,5 × ATR_5m a une
-    médiane de 0,40 %, donc tout serait écrêté et la géométrie constante ;
-  - E1 séparé par signe (E1_down = flush, E1_up = impulsion) ; CUSUM non
-    signé interdit ;
-  - unité d'inférence = event_id ; splits purgés + embargo 576 barres ;
-  - densité recevable [0,5 ; 15] événements/jour, calculée sur TRAIN seul ;
-  - BH 5 % sur la famille déclarée ; TEST scellé (données coupées < 2024).
+    TP_PRICE = ENTRY_PRICE × 1,015        (fixe, en prix)
+    SL       = clip(1,5 × ATR_1h, 1,667 %, 3,0 %)   (variable distincte)
+    HORIZON  = 576 barres 5m
 
-Ce module ne modifie ni le sizing, ni les paliers, ni le contrat de frais.
-Aucun PPO, aucun réentraînement de s2718.
+Le SL ne définit plus le TP : `tp_r = 1,5 % / sl_pct` varie donc de 0,5 à 0,9.
+Ce n'est ni 1R ni 1,5R, et ce n'est pas un problème de prédiction
+directionnelle : c'est la probabilité qu'une ligne placée à un endroit donné
+produise +1,5 % avant le stop.
+
+Sorties :
+  - JSON/MD techniques (identification M0/M1/M2, ΔAUC, BH) ;
+  - vue « Trader » : tableau Naïf vs Sélectionné (%, $), échantillon aléatoire
+    de même taille, et 2 PNG (courbe + MAE/MFE ; bougies de trades réels).
+
+Aucune fuite : signal à close(t), entrée à open(t+1), features des timeframes
+supérieurs uniquement sur barres clôturées. TEST scellé (< 2024-01-01).
+Aucun PPO, aucun Kelly, aucun changement de sizing.
 """
 from __future__ import annotations
 
@@ -37,6 +39,10 @@ from sklearn.isotonic import IsotonicRegression
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import brier_score_loss, log_loss, roc_auc_score
 
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+
 REPO = Path(__file__).resolve().parents[2]
 SRC = REPO / "src"
 if str(SRC) not in sys.path:
@@ -47,22 +53,24 @@ PLAN_DATA = REPO / "data" / "plan_dataset"
 OUT = REPO / "reports" / "adan_event_research"
 
 # ── Contrat gelé ────────────────────────────────────────────────────────────
-HORIZON = 576                 # 48 h de barres 5m
-FEES_RT_MAIN = 0.005          # contrat ADAN (RT)
+TP_PCT = 0.015                # objectif FIXE en prix
+HORIZON = 576                 # 48 h
+FEES_RT_MAIN = 0.005          # contrat ADAN
 FEES_RT_REF = 0.002           # référence maker
-FEES_R_MAX = 0.30             # contrainte de contrat
-SL_FLOOR = FEES_RT_MAIN / FEES_R_MAX   # 0,016666…
+FEES_R_MAX = 0.30
+SL_FLOOR = FEES_RT_MAIN / FEES_R_MAX      # 1,6667 %
 SL_CAP = 0.03
 SL_ATR_MULT = 1.5
-TP_R_GRID = (1.0, 1.5)
-MIN_SPACING_BARS = 48         # 4 h : borne la concurrence
+MIN_SPACING_BARS = 48
 DENSITY_MIN, DENSITY_MAX = 0.5, 15.0
 EMBARGO_BARS = HORIZON
 N_FOLDS = 5
 BOOTSTRAP = 400
+RANDOM_REPS = 200
 SEED = 1729
 BH_FDR = 0.05
-DATA_CUT = "2024-01-01"       # TEST scellé : rien au-delà
+DATA_CUT = "2024-01-01"
+CAPITAL = 100.0               # base trader, notionnel fixe
 
 RANGES = {
     "train": ("2017-08-20", "2022-01-01"),
@@ -70,7 +78,6 @@ RANGES = {
     "val2023": ("2023-01-01", "2024-01-01"),
 }
 
-# ── Features (causales, au moment de la décision) ───────────────────────────
 COLS_5M = ["ema_20_ratio", "macdh_12_26_9", "rsi_14", "adx_14", "di_delta",
            "bb_percent_b_20_2", "obv_slope", "volume_ratio_20",
            "volatility_ratio_14_50", "vwap_ratio", "log_return"]
@@ -80,9 +87,6 @@ COLS_1H = ["ema_50_ratio", "macdh_21_42_9", "rsi_21", "adx_14", "di_delta",
 COLS_4H = ["ema_100_ratio", "macdh_26_52_18", "rsi_28", "adx_14", "di_delta",
            "bb_percent_b_20_2", "obv_slope", "volume_ratio_20",
            "volatility_ratio_14_50", "vwap_ratio", "log_return"]
-# `atr_pct` et `bb_width_20_2` sont exclus de M1 : ce sont des NIVEAUX de
-# volatilité, et SL = f(ATR_1h). Les laisser dans M1 permettrait de
-# reconstruire la géométrie et fausserait le test d'identification.
 EXCLUDE_M1 = ("atr_pct", "bb_width")
 
 
@@ -113,19 +117,25 @@ def _sha256(path: Path) -> str:
 def _atomic_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=1, sort_keys=True), encoding="utf-8")
+    tmp.write_text(json.dumps(payload, indent=1, sort_keys=True, default=_jsonify),
+                   encoding="utf-8")
     tmp.replace(path)
 
 
-def _load_context(tf: str, index: pd.DatetimeIndex, cols: list[str]) -> pd.DataFrame:
-    """Features du timeframe supérieur, uniquement barres CLÔTURÉES.
+def _jsonify(obj):
+    if isinstance(obj, (np.floating, np.integer)):
+        return obj.item()
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    if isinstance(obj, (pd.Timestamp,)):
+        return obj.isoformat()
+    raise TypeError(type(obj))
 
-    Une barre 1h d'horodatage t couvre [t, t+1h) : elle n'est disponible
-    qu'à t+1h. On décale l'index de la durée du timeframe avant ffill, donc
-    aucune barre en formation n'entre dans les features.
-    """
-    path = DATA / f"BTCUSDT_{tf}_featured.parquet"
-    frame = pd.read_parquet(path, columns=cols)
+
+# ── Données ─────────────────────────────────────────────────────────────────
+def _load_context(tf: str, index: pd.DatetimeIndex, cols: list[str]) -> pd.DataFrame:
+    """Features du timeframe supérieur, uniquement barres CLÔTURÉES."""
+    frame = pd.read_parquet(DATA / f"BTCUSDT_{tf}_featured.parquet", columns=cols)
     frame = frame[frame.index < DATA_CUT]
     delta = pd.Timedelta(hours=1) if tf == "1h" else pd.Timedelta(hours=4)
     frame = frame.set_axis(frame.index + delta)
@@ -137,9 +147,8 @@ def _load_context(tf: str, index: pd.DatetimeIndex, cols: list[str]) -> pd.DataF
 def load_bars(limit_bars: int | None = None) -> tuple[Bars, list[str]]:
     from adan_trading_bot.data.canonical_atr import canonical_atr_1h
 
-    path = DATA / "BTCUSDT_5m_featured.parquet"
     cols = ["open", "high", "low", "close", "volume", *COLS_5M]
-    frame = pd.read_parquet(path, columns=cols)
+    frame = pd.read_parquet(DATA / "BTCUSDT_5m_featured.parquet", columns=cols)
     frame = frame[(frame.index >= RANGES["train"][0]) & (frame.index < DATA_CUT)]
     if not frame.index.is_unique or not frame.index.is_monotonic_increasing:
         raise RuntimeError("clock 5m non unique ou non ordonnée")
@@ -161,12 +170,13 @@ def load_bars(limit_bars: int | None = None) -> tuple[Bars, list[str]]:
 
     feats = frame[COLS_5M].copy()
     feats.columns = [f"5m.{col}" for col in feats.columns]
-    ctx = [_load_context("1h", frame.index, COLS_1H),
-           _load_context("4h", frame.index, COLS_4H)]
-    feats = pd.concat([feats, *ctx], axis=1)
+    feats = pd.concat([feats,
+                       _load_context("1h", frame.index, COLS_1H),
+                       _load_context("4h", frame.index, COLS_4H)], axis=1)
 
     logc = np.log(c)
-    for name, lag in (("ret_1h", 12), ("ret_4h", 48), ("ret_24h", 288), ("ret_7d", 2016)):
+    for name, lag in (("ret_1h", 12), ("ret_4h", 48), ("ret_24h", 288),
+                      ("ret_7d", 2016)):
         feats[name] = np.r_[np.full(lag, np.nan), logc[lag:] - logc[:-lag]]
     don_hi = pd.Series(h).rolling(96).max().shift(1).to_numpy()
     don_lo = pd.Series(l).rolling(96).min().shift(1).to_numpy()
@@ -184,8 +194,7 @@ def load_bars(limit_bars: int | None = None) -> tuple[Bars, list[str]]:
 
 # ── Déclencheurs ────────────────────────────────────────────────────────────
 def _spaced(candidates: np.ndarray, spacing: int) -> np.ndarray:
-    kept: list[int] = []
-    last = -(10 ** 12)
+    kept, last = [], -(10 ** 12)
     for i in candidates:
         if i - last >= spacing:
             kept.append(int(i))
@@ -194,21 +203,16 @@ def _spaced(candidates: np.ndarray, spacing: int) -> np.ndarray:
 
 
 def cusum_events(bars: Bars, h: float, vol_bars: int, direction: str) -> np.ndarray:
-    """CUSUM signé, normalisé par la volatilité réalisée causale."""
     logc = np.log(bars.c)
     r = np.r_[np.nan, np.diff(logc)]
     sigma = pd.Series(r).rolling(vol_bars, min_periods=vol_bars).std().shift(1).to_numpy()
     with np.errstate(invalid="ignore", divide="ignore"):
         z = r / sigma
-    s = 0.0
-    hits: list[int] = []
+    s, hits = 0.0, []
     for i in range(z.size):
         if not np.isfinite(z[i]):
             continue
-        if direction == "up":
-            s = max(0.0, s + float(z[i]))
-        else:
-            s = min(0.0, s + float(z[i]))
+        s = max(0.0, s + float(z[i])) if direction == "up" else min(0.0, s + float(z[i]))
         if abs(s) >= h:
             hits.append(i)
             s = 0.0
@@ -216,98 +220,127 @@ def cusum_events(bars: Bars, h: float, vol_bars: int, direction: str) -> np.ndar
 
 
 def structure_events(bars: Bars, direction: str, expansion_q: float) -> np.ndarray:
-    """Cassure Donchian(96) confirmée par expansion d'ATR (seuil TRAIN gelé)."""
-    high = pd.Series(bars.h)
-    low = pd.Series(bars.l)
-    close = pd.Series(bars.c)
+    high, low, close = pd.Series(bars.h), pd.Series(bars.l), pd.Series(bars.c)
     don_hi = high.rolling(96).max().shift(1).to_numpy()
     don_lo = low.rolling(96).min().shift(1).to_numpy()
     atr_abs = bars.atr_frac * bars.c
     ratio = atr_abs / pd.Series(atr_abs).rolling(50).mean().to_numpy()
     expand = ratio >= expansion_q
-    if direction == "up":
-        raw = np.flatnonzero((close.to_numpy() > don_hi) & expand)
-    else:
-        raw = np.flatnonzero((close.to_numpy() < don_lo) & expand)
+    raw = (np.flatnonzero((close.to_numpy() > don_hi) & expand)
+           if direction == "up"
+           else np.flatnonzero((close.to_numpy() < don_lo) & expand))
     return _spaced(raw, MIN_SPACING_BARS)
 
 
 def grid_events(bars: Bars, timestamps: pd.DatetimeIndex) -> np.ndarray:
-    """E0 : horloge historique de référence (timestamps du plan_dataset)."""
     pos = bars.idx.get_indexer(timestamps)
-    pos = pos[pos >= 0]
-    return np.unique(pos.astype(np.int64))
+    return np.unique(pos[pos >= 0].astype(np.int64))
 
 
-def _density(n_events: int, index: pd.DatetimeIndex, lo: str, hi: str) -> float:
-    days = max((pd.Timestamp(hi) - pd.Timestamp(lo)).total_seconds() / 86400.0, 1e-9)
-    return float(n_events / days)
-
-
-# ── Labellisation (mêmes conventions que labeler_mfe_mae) ───────────────────
+# ── Labellisation TP fixe ───────────────────────────────────────────────────
 def sl_pct_from_atr(atr_frac: np.ndarray) -> np.ndarray:
     with np.errstate(invalid="ignore"):
         return np.clip(SL_ATR_MULT * atr_frac, SL_FLOOR, SL_CAP)
 
 
-def label_events(bars: Bars, positions: np.ndarray, tp_r: float,
-                 fees_rt: float) -> pd.DataFrame:
-    """Barrières symétriques en R, entrée à l'open(t+1), SL-first si ambigu.
+def _excursions(hi, lo, entry, k_end):
+    """MAE/MFE censurés à la sortie effective (barre de sortie incluse)."""
+    cum_min = np.minimum.accumulate(lo, axis=1)
+    cum_max = np.maximum.accumulate(hi, axis=1)
+    idx = np.clip(k_end, 0, hi.shape[1] - 1)[:, None]
+    mae = (entry - np.take_along_axis(cum_min, idx, axis=1)[:, 0]) / entry
+    mfe = (np.take_along_axis(cum_max, idx, axis=1)[:, 0] - entry) / entry
+    return np.maximum(mae, 0.0), np.maximum(mfe, 0.0)
 
-    Sémantique identique à compute_plan_outcomes : TP au target, SL au pire
-    de (stop, open) en cas de gap, timeout au close de la barre horizon,
-    NET_RETURN en R net de fees_rt / sl_pct.
+
+def label_fixed_tp(bars: Bars, positions: np.ndarray, fees_rt: float,
+                   horizon: int | None = None) -> pd.DataFrame:
+    """TP = entrée × 1,015 ; SL = clip(1,5 × ATR_1h) ; entrée à open(t+1).
+
+    Sépare explicitement :
+      - `t_contact` : première barre dont le HIGH atteint le TP (exécutable
+        par un ordre limite de vente) ;
+      - `t_close`   : première barre qui CLÔTURE au-dessus du TP (confirmation).
+    L'issue exécutable est TP-first si le contact précède le SL ; ambiguïté
+    intrabougie → SL-first (convention prudente déjà retenue).
     """
+    horizon = HORIZON if horizon is None else horizon
     n = len(bars)
-    ok = positions[(positions + 1 + HORIZON) <= n]
+    ok = positions[(positions + 1 + horizon) <= n]
     if ok.size == 0:
-        return pd.DataFrame(columns=["pos", "sl_pct", "tp_r", "Y_TP_FIRST",
-                                     "Y_SL_FIRST", "TIMEOUT", "NET_RETURN",
-                                     "label_start", "label_end"])
+        return pd.DataFrame()
     sl = sl_pct_from_atr(bars.atr_frac[ok])
     entry = bars.o[ok + 1]
-    risk = entry * sl
-    stop = entry - risk
-    target = entry + risk * tp_r
+    target = entry * (1.0 + TP_PCT)
+    stop = entry * (1.0 - sl)
+    valid = (np.isfinite(sl) & np.isfinite(entry) & np.isfinite(target)
+             & np.isfinite(stop) & (entry > 0))
+    if not valid.all():
+        ok, sl, entry, target, stop = (ok[valid], sl[valid], entry[valid],
+                                       target[valid], stop[valid])
+    if ok.size == 0:
+        return pd.DataFrame()
 
-    hi_win = np.lib.stride_tricks.sliding_window_view(bars.h, HORIZON)[ok + 1]
-    lo_win = np.lib.stride_tricks.sliding_window_view(bars.l, HORIZON)[ok + 1]
-    hit_tp = hi_win >= target[:, None]
-    hit_sl = lo_win <= stop[:, None]
+    hi = np.lib.stride_tricks.sliding_window_view(bars.h, horizon)[ok + 1]
+    lo = np.lib.stride_tricks.sliding_window_view(bars.l, horizon)[ok + 1]
+    cl = np.lib.stride_tricks.sliding_window_view(bars.c, horizon)[ok + 1]
 
-    any_tp = hit_tp.any(axis=1)
-    any_sl = hit_sl.any(axis=1)
-    t_tp = np.where(any_tp, hit_tp.argmax(axis=1) + 1, 0)
-    t_sl = np.where(any_sl, hit_sl.argmax(axis=1) + 1, 0)
-    tp_first = (t_tp > 0) & ((t_sl == 0) | (t_tp < t_sl))
-    sl_first = (t_sl > 0) & ((t_tp == 0) | (t_sl <= t_tp))
+    hit_tp = hi >= target[:, None]
+    hit_cl = cl >= target[:, None]
+    hit_sl = lo <= stop[:, None]
+    t_contact = np.where(hit_tp.any(1), hit_tp.argmax(1) + 1, 0)
+    t_close = np.where(hit_cl.any(1), hit_cl.argmax(1) + 1, 0)
+    t_sl = np.where(hit_sl.any(1), hit_sl.argmax(1) + 1, 0)
+
+    tp_first = (t_contact > 0) & ((t_sl == 0) | (t_contact < t_sl))
+    sl_first = (t_sl > 0) & ((t_contact == 0) | (t_sl <= t_contact))
     timeout = ~(tp_first | sl_first)
+    close_first = (t_close > 0) & ((t_sl == 0) | (t_close < t_sl))
 
     exit_price = np.empty_like(entry)
-    exit_price[timeout] = bars.c[ok[timeout] + HORIZON]
+    exit_price[timeout] = bars.c[ok[timeout] + horizon]
     exit_price[tp_first] = target[tp_first]
     rows_sl = np.flatnonzero(sl_first)
     exit_open = bars.o[ok[rows_sl] + t_sl[rows_sl]]
     exit_price[rows_sl] = np.minimum(stop[rows_sl], exit_open)
 
-    gross = (exit_price - entry) / risk
-    net = gross - fees_rt / sl
+    gross = exit_price / entry - 1.0
+    net = gross - fees_rt
+    k_end = np.where(tp_first, t_contact, np.where(sl_first, t_sl, horizon)) - 1
+    mae, mfe = _excursions(hi, lo, entry, k_end)
+    exit_pos = np.where(tp_first, ok + 1 + t_contact,
+                        np.where(sl_first, ok + 1 + t_sl, ok + 1 + horizon))
 
     return pd.DataFrame({
         "pos": ok,
+        "ts": bars.idx[ok],
+        "entry": entry,
+        "target": target,
+        "stop": stop,
         "sl_pct": sl,
-        "tp_r": float(tp_r),
+        "tp_r": TP_PCT / sl,
         "Y_TP_FIRST": tp_first.astype(np.int8),
         "Y_SL_FIRST": sl_first.astype(np.int8),
         "TIMEOUT": timeout.astype(np.int8),
-        "NET_RETURN": net,
-        "label_start": ok + 1,
-        "label_end": ok + 1 + HORIZON,
+        "Y_CLOSE_FIRST": close_first.astype(np.int8),
+        "TP_CONTACT": (t_contact > 0).astype(np.int8),
+        "TP_CLOSE": (t_close > 0).astype(np.int8),
+        "TIME_TO_TP": t_contact,
+        "TIME_TO_TP_CLOSE": t_close,
+        "TIME_TO_SL": t_sl,
+        "MAE_PCT": mae,
+        "MFE_PCT": mfe,
+        "GROSS_PCT": gross,
+        "NET_PCT": net,
+        "NET_R": gross / sl - fees_rt / sl,
+        "EXIT_PRICE": exit_price,
+        "EXIT_POS": exit_pos,
+        "LABEL_START": ok + 1,
+        "LABEL_END": ok + 1 + horizon,
     })
 
 
 def uniqueness(positions: np.ndarray, n_bars: int) -> dict:
-    """Concurrence κ, unicité u_i, N_eff (López de Prado, AFML ch. 4)."""
     starts = positions + 1
     ends = np.minimum(starts + HORIZON, n_bars)
     diff = np.zeros(n_bars + 2, dtype=np.int64)
@@ -319,34 +352,110 @@ def uniqueness(positions: np.ndarray, n_bars: int) -> dict:
     inv[covered] = 1.0 / conc[covered]
     cs = np.r_[0.0, np.cumsum(inv)]
     u = (cs[ends] - cs[starts]) / np.maximum(ends - starts, 1)
-    kappa = (np.r_[0, np.cumsum(conc)][ends] - np.r_[0, np.cumsum(conc)][starts]) \
-        / np.maximum(ends - starts, 1)
+    csum = np.r_[0, np.cumsum(conc)]
+    kappa = (csum[ends] - csum[starts]) / np.maximum(ends - starts, 1)
+    return {"n_events": int(positions.size),
+            "kappa_mean": float(kappa.mean()) if kappa.size else 0.0,
+            "kappa_max": int(conc.max()) if conc.size else 0,
+            "mean_uniqueness": float(u.mean()) if u.size else 0.0,
+            "n_eff": float(u.sum()),
+            "u": u}
+
+
+# ── Statistiques trader ─────────────────────────────────────────────────────
+def executable_sequence(df: pd.DataFrame) -> pd.DataFrame:
+    """Une seule position à la fois : saute toute entrée avant la sortie."""
+    if df.empty:
+        return df
+    d = df.sort_values("pos").reset_index(drop=True)
+    keep, last_exit = [], -1
+    for i in range(len(d)):
+        if int(d.at[i, "pos"]) + 1 <= last_exit:
+            continue
+        keep.append(i)
+        last_exit = int(d.at[i, "EXIT_POS"])
+    return d.iloc[keep]
+
+
+def trade_stats(df: pd.DataFrame, days: float) -> dict:
+    if df.empty:
+        return {"n": 0}
+    n = len(df)
+    timeout = df["TIMEOUT"] == 1
+    to_above = int(((df["EXIT_PRICE"] > df["entry"]) & timeout).sum())
     return {
-        "n_events": int(positions.size),
-        "kappa_mean": float(kappa.mean()) if kappa.size else 0.0,
-        "kappa_max": int(conc.max()) if conc.size else 0,
-        "mean_uniqueness": float(u.mean()) if u.size else 0.0,
-        "n_eff": float(u.sum()),
-        "u": u,
+        "n": int(n),
+        "trades_per_day": float(n / max(days, 1e-9)),
+        "tp_first_rate": float(df["Y_TP_FIRST"].mean()),
+        "tp_contact_rate": float(df["TP_CONTACT"].mean()),
+        "tp_close_rate": float(df["TP_CLOSE"].mean()),
+        "close_first_rate": float(df["Y_CLOSE_FIRST"].mean()),
+        "sl_rate": float(df["Y_SL_FIRST"].mean()),
+        "timeout_rate": float(df["TIMEOUT"].mean()),
+        "timeout_above_entry_rate": float(to_above / max(int(timeout.sum()), 1)),
+        "time_to_tp_h_median": float(df.loc[df["TIME_TO_TP"] > 0, "TIME_TO_TP"].median() / 12.0)
+        if (df["TIME_TO_TP"] > 0).any() else float("nan"),
+        "time_to_tp_h_mean": float(df.loc[df["TIME_TO_TP"] > 0, "TIME_TO_TP"].mean() / 12.0)
+        if (df["TIME_TO_TP"] > 0).any() else float("nan"),
+        "mae_pct_mean": float(df["MAE_PCT"].mean()),
+        "mae_pct_median": float(df["MAE_PCT"].median()),
+        "mfe_pct_mean": float(df["MFE_PCT"].mean()),
+        "mfe_pct_median": float(df["MFE_PCT"].median()),
+        "net_pct_mean": float(df["NET_PCT"].mean()),
+        "net_pct_median": float(df["NET_PCT"].median()),
+        "net_pct_mean_ref": float((df["GROSS_PCT"] - FEES_RT_REF).mean()),
+        "pnl_per_100_mean_ref": float((df["GROSS_PCT"] - FEES_RT_REF).mean() * CAPITAL),
+        "net_r_mean": float(df["NET_R"].mean()),
+        "pnl_per_100_mean": float(df["NET_PCT"].mean() * CAPITAL),
+        "pnl_per_100_total": float(df["NET_PCT"].sum() * CAPITAL),
+        "capital_end": float(CAPITAL + df["NET_PCT"].sum() * CAPITAL),
+        "sl_pct_median": float(df["sl_pct"].median()),
+        "tp_r_median": float(df["tp_r"].median()),
     }
 
 
-# ── Modèles ─────────────────────────────────────────────────────────────────
+def _period_days(lo: str, hi: str) -> float:
+    return (pd.Timestamp(hi) - pd.Timestamp(lo)).total_seconds() / 86400.0
+
+
+def random_baseline(bars: Bars, n_draw: int, lo: str, hi: str, fees_rt: float,
+                    reps: int = RANDOM_REPS, seed: int = SEED) -> dict:
+    """Entrées uniformes sur la période, même nombre que la sélection."""
+    i0 = int(np.searchsorted(bars.idx.values, np.datetime64(lo)))
+    i1 = int(np.searchsorted(bars.idx.values, np.datetime64(hi)))
+    eligible = np.arange(i0, max(i0 + 1, i1 - HORIZON - 2))
+    if eligible.size == 0 or n_draw <= 0:
+        return {}
+    rng = np.random.default_rng(seed)
+    n_draw = min(n_draw, eligible.size)
+    keys = ["tp_first_rate", "tp_contact_rate", "sl_rate", "timeout_rate",
+            "mae_pct_mean", "mfe_pct_mean", "net_pct_mean", "net_pct_median"]
+    draws = {k: [] for k in keys}
+    for _ in range(reps):
+        pos = rng.choice(eligible, size=n_draw, replace=False)
+        st = trade_stats(label_fixed_tp(bars, np.sort(pos), fees_rt),
+                         _period_days(lo, hi))
+        for k in keys:
+            draws[k].append(st.get(k, np.nan))
+    return {k: {"mean": float(np.nanmean(v)),
+                "ci95": [float(np.nanpercentile(v, 2.5)),
+                         float(np.nanpercentile(v, 97.5))]}
+            for k, v in draws.items()}
+
+
+# ── Modèles d'identification ────────────────────────────────────────────────
 def _fit_logit(Xtr, ytr, wtr, Xte, C=0.5):
     med = np.nanmedian(Xtr, axis=0)
     med = np.where(np.isfinite(med), med, 0.0)
     Xtr = np.where(np.isfinite(Xtr), Xtr, med)
     Xte = np.where(np.isfinite(Xte), Xte, med)
-    mu = Xtr.mean(axis=0)
-    sd = Xtr.std(axis=0)
+    mu, sd = Xtr.mean(0), Xtr.std(0)
     sd[sd == 0] = 1.0
-    Xtr = (Xtr - mu) / sd
-    Xte = (Xte - mu) / sd
     if np.unique(ytr).size < 2:
         return np.full(Xte.shape[0], float(ytr.mean()))
     model = LogisticRegression(C=C, max_iter=3000, solver="lbfgs")
-    model.fit(Xtr, ytr, sample_weight=wtr)
-    return model.predict_proba(Xte)[:, 1]
+    model.fit((Xtr - mu) / sd, ytr, sample_weight=wtr)
+    return model.predict_proba((Xte - mu) / sd)[:, 1]
 
 
 def _fit_gbdt(Xtr, ytr, wtr, Xte):
@@ -371,12 +480,10 @@ def _metrics(y, p) -> dict:
 
 def walk_forward(train: pd.DataFrame, val: pd.DataFrame, feats: list[str],
                  kind: str) -> tuple[np.ndarray, np.ndarray]:
-    """OOF purgé/embargo sur TRAIN, puis fit TRAIN complet → VAL."""
     y = train["Y_TP_FIRST"].to_numpy(np.int64)
     w = train["u"].to_numpy(np.float64)
     oof = np.full(len(train), np.nan)
-    starts = train["label_start"].to_numpy()
-    ends = train["label_end"].to_numpy()
+    starts, ends = train["LABEL_START"].to_numpy(), train["LABEL_END"].to_numpy()
     bounds = np.linspace(0, len(train), N_FOLDS + 1).astype(int)
     fit = _fit_logit if kind == "logit" else _fit_gbdt
     for k in range(1, N_FOLDS):
@@ -409,31 +516,12 @@ def _boot_delta(y, pa, pb, blocks, n_boot=BOOTSTRAP, seed=SEED) -> dict:
         deltas.append(roc_auc_score(y[idx], pb[idx]) - roc_auc_score(y[idx], pa[idx]))
     arr = np.asarray(deltas)
     lo, hi = np.percentile(arr, [2.5, 97.5]) if arr.size else (np.nan, np.nan)
-    return {"delta_auc": point,
-            "ci95": [float(lo), float(hi)],
+    return {"delta_auc": point, "ci95": [float(lo), float(hi)],
             "p_delta_le_0": float(np.mean(arr <= 0)) if arr.size else None,
             "n_boot": int(arr.size)}
 
 
-def _boot_mean(values: np.ndarray, blocks: np.ndarray, n_boot=BOOTSTRAP,
-               seed=SEED) -> dict:
-    if values.size == 0:
-        return {"mean": float("nan"), "ci95": [float("nan")] * 2, "n": 0}
-    rng = np.random.default_rng(seed)
-    uniq = np.unique(blocks)
-    index = {g: np.flatnonzero(blocks == g) for g in uniq}
-    means = []
-    for _ in range(n_boot):
-        pick = rng.choice(uniq, size=uniq.size, replace=True)
-        idx = np.concatenate([index[g] for g in pick])
-        if idx.size:
-            means.append(float(values[idx].mean()))
-    lo, hi = np.percentile(means, [2.5, 97.5])
-    return {"mean": float(values.mean()), "ci95": [float(lo), float(hi)],
-            "n_boot": n_boot, "n": int(values.size)}
-
-
-def bh(pvals: list[float], fdr: float = BH_FDR) -> list[float]:
+def bh(pvals, fdr: float = BH_FDR) -> list[float]:
     p = np.asarray(pvals, dtype=float)
     out = np.full(p.shape, np.nan)
     ok = np.isfinite(p)
@@ -442,8 +530,7 @@ def bh(pvals: list[float], fdr: float = BH_FDR) -> list[float]:
     idx = np.flatnonzero(ok)
     order = idx[np.argsort(p[idx])]
     m = order.size
-    adjusted = np.empty(m)
-    running = 1.0
+    adjusted, running = np.empty(m), 1.0
     for rank in range(m, 0, -1):
         i = order[rank - 1]
         running = min(running, p[i] * m / rank)
@@ -452,37 +539,26 @@ def bh(pvals: list[float], fdr: float = BH_FDR) -> list[float]:
     return out.tolist()
 
 
-# ── Pipeline ────────────────────────────────────────────────────────────────
-def _split_events(events: pd.DataFrame, lo: str, hi: str) -> pd.DataFrame:
-    mask = (events["ts"] >= pd.Timestamp(lo, tz="UTC").tz_localize(None)) & \
-           (events["ts"] < pd.Timestamp(hi, tz="UTC").tz_localize(None))
-    return events.loc[mask].reset_index(drop=True)
-
-
-def build_configs(bars: Bars, market_cols: list[str]) -> list[dict]:
-    """Famille DÉCLARÉE avant tout résultat (N_hyp explicite)."""
-    configs = []
-    for tp_r in TP_R_GRID:
-        configs.append({"trigger": "E0_grid", "tp_r": tp_r, "params": {}})
-        for direction in ("down", "up"):
-            for h in (1.0, 1.5, 2.0, 2.5):
-                for vol_bars in (48, 288):
-                    configs.append({
-                        "trigger": f"E1_{direction}", "tp_r": tp_r,
-                        "params": {"h": h, "vol_bars": vol_bars}})
-        for direction in ("down", "up"):
-            configs.append({"trigger": f"E2_{direction}", "tp_r": tp_r,
-                            "params": {"donchian": 96, "expansion_q": 0.75}})
+# ── Famille déclarée ────────────────────────────────────────────────────────
+def build_configs() -> list[dict]:
+    configs = [{"trigger": "E0_grid", "params": {}}]
+    for direction in ("down", "up"):
+        for h in (1.0, 1.5, 2.0, 2.5):
+            for vol_bars in (48, 288):
+                configs.append({"trigger": f"E1_{direction}",
+                                "params": {"h": h, "vol_bars": vol_bars}})
+    for direction in ("down", "up"):
+        configs.append({"trigger": f"E2_{direction}",
+                        "params": {"donchian": 96, "expansion_q": 0.75}})
     for c in configs:
-        c["name"] = (f"{c['trigger']}|tp{c['tp_r']:.1f}|"
+        c["name"] = (c["trigger"] + "|"
                      + "|".join(f"{k}={v}" for k, v in c["params"].items()))
     return configs
 
 
 def generate_events(bars: Bars, config: dict, e0_ts: pd.DatetimeIndex,
                     expansion_q: float) -> np.ndarray:
-    trig = config["trigger"]
-    p = config["params"]
+    trig, p = config["trigger"], config["params"]
     if trig == "E0_grid":
         return grid_events(bars, e0_ts)
     if trig.startswith("E1_"):
@@ -492,10 +568,106 @@ def generate_events(bars: Bars, config: dict, e0_ts: pd.DatetimeIndex,
     raise ValueError(trig)
 
 
+def _subset(df: pd.DataFrame, lo: str, hi: str) -> pd.DataFrame:
+    return df[(df["ts"] >= pd.Timestamp(lo)) & (df["ts"] < pd.Timestamp(hi))].copy()
+
+
+# ── Graphiques ──────────────────────────────────────────────────────────────
+def _plot_overview(path: Path, naive: pd.DataFrame, selected: pd.DataFrame,
+                   label_sel: str) -> None:
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5.5))
+    ax = axes[0]
+    for df, lab, color in ((naive, "Naïf (E0)", "#7f7f7f"),
+                           (selected, f"Sélectionné ({label_sel})", "#1f77b4")):
+        ex = executable_sequence(df)
+        if ex.empty:
+            continue
+        equity = CAPITAL + np.cumsum(ex["NET_PCT"].to_numpy() * CAPITAL)
+        ax.plot(pd.to_datetime(ex["ts"]), equity, label=f"{lab} — n={len(ex)}",
+                color=color, lw=1.6)
+    ax.axhline(CAPITAL, color="black", lw=0.8, ls="--")
+    ax.set_title("Capital cumulé, notionnel 100 $ (frais 0,5 % RT)")
+    ax.set_ylabel("Capital ($)")
+    ax.legend(fontsize=8)
+    ax.tick_params(axis="x", rotation=30, labelsize=8)
+
+    ax = axes[1]
+    for df, lab, color in ((naive, "Naïf (E0)", "#7f7f7f"),
+                           (selected, "Sélectionné", "#1f77b4")):
+        if df.empty:
+            continue
+        ax.scatter(df["MAE_PCT"] * 100, df["MFE_PCT"] * 100, s=9, alpha=0.28,
+                   color=color, label=f"{lab} (n={len(df)})")
+        ax.scatter([df["MAE_PCT"].mean() * 100], [df["MFE_PCT"].mean() * 100],
+                   s=140, marker="X", color=color, edgecolor="black")
+    ax.axhline(TP_PCT * 100, color="green", lw=0.9, ls="--", label="TP +1,5 %")
+    ax.set_xlabel("MAE — creux sous la ligne (%)")
+    ax.set_ylabel("MFE — pic au-dessus de la ligne (%)")
+    ax.set_title("Creux subi vs pic atteint (croix = moyenne)")
+    ax.legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(path, dpi=130)
+    plt.close(fig)
+
+
+def _candles(ax, o, h, l, c, start=0, stop=None):
+    stop = len(o) if stop is None else stop
+    xs = np.arange(start, stop)
+    ax.vlines(xs, l[start:stop], h[start:stop], color="#444", lw=0.5)
+    up = c[start:stop] >= o[start:stop]
+    ax.bar(xs[up], (c - o)[start:stop][up], bottom=o[start:stop][up],
+           width=0.8, color="#2ca02c")
+    ax.bar(xs[~up], (c - o)[start:stop][~up], bottom=o[start:stop][~up],
+           width=0.8, color="#d62728")
+
+
+def _plot_trade(ax, bars: Bars, row, title: str) -> None:
+    p = int(row["pos"])
+    end = min(int(row["EXIT_POS"]) + 30, p + HORIZON)
+    start = max(p - 15, 0)
+    _candles(ax, bars.o, bars.h, bars.l, bars.c, start, end)
+    ax.axhline(row["entry"], color="black", lw=1.1, label="entrée")
+    ax.axhline(row["target"], color="#2ca02c", lw=1.1, ls="--", label="TP +1,5 %")
+    ax.axhline(row["stop"], color="#d62728", lw=1.1, ls="--", label="SL")
+    ax.axvspan(p + 1, p + HORIZON, color="#1f77b4", alpha=0.06)
+    ax.scatter([int(row["EXIT_POS"])], [row["EXIT_PRICE"]], marker="o",
+               s=45, color="#1f77b4", zorder=5, label="sortie")
+    ax.set_title(title, fontsize=9)
+    ax.legend(fontsize=7, loc="upper left")
+
+
+def _plot_candles(path: Path, bars: Bars, naive: pd.DataFrame,
+                  selected: pd.DataFrame) -> None:
+    picks = []
+    if len(naive) >= 2:
+        picks += [(naive.iloc[i], "Naïf")
+                  for i in np.linspace(0, len(naive) - 1, 2).astype(int)]
+    for kind, mask in (("Sélection TP", selected["Y_TP_FIRST"] == 1),
+                       ("Sélection SL", selected["Y_SL_FIRST"] == 1),
+                       ("Sélection timeout", selected["TIMEOUT"] == 1)):
+        sub = selected[mask]
+        if not sub.empty:
+            picks.append((sub.iloc[0], kind))
+    if not picks:
+        return
+    fig, axes = plt.subplots(len(picks), 1, figsize=(12, 2.6 * len(picks)),
+                             squeeze=False)
+    for ax, (row, lab) in zip(axes[:, 0], picks):
+        _plot_trade(ax, bars, row,
+                    f"{lab} — {pd.Timestamp(row['ts'])} | "
+                    f"SL {row['sl_pct']*100:.2f} % | "
+                    f"net {row['NET_PCT']*100:+.2f} %")
+    fig.tight_layout()
+    fig.savefig(path, dpi=120)
+    plt.close(fig)
+
+
+# ── Pipeline ────────────────────────────────────────────────────────────────
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit-bars", type=int, default=0)
     ap.add_argument("--skip-gbdt", action="store_true")
+    ap.add_argument("--no-random", action="store_true")
     args = ap.parse_args()
 
     OUT.mkdir(parents=True, exist_ok=True)
@@ -510,257 +682,359 @@ def main() -> int:
     expansion_q = float(np.nanpercentile(ratio[train_mask], 75))
     print(f"EXPANSION_Q75_TRAIN {expansion_q:.4f}", flush=True)
 
-    plans_train = pd.read_parquet(
-        PLAN_DATA / "train_v3_mae_trade_h576_tp15_20" / "plans.parquet",
-        columns=["decision_timestamp"])
-    plans_val = pd.read_parquet(
-        PLAN_DATA / "val_v3_mae_trade_h576_tp15_20" / "plans.parquet",
-        columns=["decision_timestamp"])
-    e0_ts = pd.DatetimeIndex(sorted(set(plans_train["decision_timestamp"])
-                                    | set(plans_val["decision_timestamp"])))
+    e0_ts = pd.DatetimeIndex(sorted(set(
+        pd.read_parquet(PLAN_DATA / "train_v3_mae_trade_h576_tp15_20" / "plans.parquet",
+                        columns=["decision_timestamp"])["decision_timestamp"])
+        | set(pd.read_parquet(PLAN_DATA / "val_v3_mae_trade_h576_tp15_20" / "plans.parquet",
+                              columns=["decision_timestamp"])["decision_timestamp"])))
 
-    configs = build_configs(bars, market_cols)
-    print(f"CONFIGS_DECLAREES {len(configs)}", flush=True)
+    configs = build_configs()
+    print(f"CONFIGS_DECLAREES {len(configs)} (TP fixe +{TP_PCT*100:.1f} %)", flush=True)
 
-    results, events_out = [], []
+    labelled = {}
+    meta = {}
     for cfg in configs:
         pos = generate_events(bars, cfg, e0_ts, expansion_q)
-        labelled = label_events(bars, pos, cfg["tp_r"], FEES_RT_MAIN)
-        if labelled.empty:
+        df = label_fixed_tp(bars, pos, FEES_RT_MAIN)
+        if df.empty:
             continue
-        labelled["ts"] = bars.idx[labelled["pos"].to_numpy()]
-        labelled["year"] = labelled["ts"].dt.year
-        tr = labelled[(labelled["ts"] >= train_lo) & (labelled["ts"] < train_hi)]
-        density = _density(len(tr), bars.idx, train_lo, train_hi)
+        tr = _subset(df, train_lo, train_hi)
+        density = len(tr) / _period_days(train_lo, train_hi)
         cfg["density_train"] = density
-        cfg["n_train_raw"] = int(len(tr))
         cfg["admissible"] = bool(DENSITY_MIN <= density <= DENSITY_MAX)
+        print(f"{'OK ' if cfg['admissible'] else 'REJ'} {cfg['name']} "
+              f"n_train={len(tr)} dens={density:.2f}/j", flush=True)
         if not cfg["admissible"]:
-            results.append({"config": cfg["name"], "admissible": False,
-                            "density_train": density, "n_train": int(len(tr))})
-            print(f"REJET {cfg['name']} densité={density:.2f}/j", flush=True)
+            meta[cfg["name"]] = {"config": cfg["name"], "admissible": False,
+                                 "density_train": density}
             continue
+        uni = uniqueness(df["pos"].to_numpy(), len(bars))
+        df = df.assign(u=uni["u"], config=cfg["name"],
+                       event_id=[f"{cfg['name']}#{int(p)}" for p in df["pos"]])
+        labelled[cfg["name"]] = df
+        meta[cfg["name"]] = {"config": cfg["name"], "admissible": True,
+                             "density_train": density, "n_train": int(len(tr)),
+                             "n_val": int(len(df) - len(tr)),
+                             "kappa_mean": uniqueness(tr["pos"].to_numpy(), len(bars))["kappa_mean"],
+                             "n_eff": uniqueness(tr["pos"].to_numpy(), len(bars))["n_eff"],
+                             "sl_pct_median": float(tr["sl_pct"].median()),
+                             "tp_r_median": float(tr["tp_r"].median())}
 
-        uni = uniqueness(labelled["pos"].to_numpy(), len(bars))
-        labelled["u"] = uni["u"]
-        labelled["event_id"] = [f"{cfg['name']}#{int(p)}" for p in labelled["pos"]]
-        events_out.append(labelled.assign(config=cfg["name"]))
-        # N_eff / unicité rapportés sur TRAIN seul (l'unité d'inférence reste
-        # l'event_id ; les fenêtres qui se chevauchent ne comptent pas double).
-        uni_tr = uniqueness(tr["pos"].to_numpy(), len(bars))
+    if not labelled:
+        print("AUCUNE CONFIG ADMISSIBLE", flush=True)
+        return 1
 
-        row = {"config": cfg["name"], "admissible": True, "trigger": cfg["trigger"],
-               "tp_r": cfg["tp_r"], "params": cfg["params"],
-               "density_train": density,
-               "n_train": int(len(tr)),
-               "kappa_mean": uni_tr["kappa_mean"], "kappa_max": uni_tr["kappa_max"],
-               "mean_uniqueness": uni_tr["mean_uniqueness"],
-               "n_eff": uni_tr["n_eff"],
-               "tp_first_rate_train": float(tr["Y_TP_FIRST"].mean()),
-               "ev_train_gross": float(
-                   (tr["NET_RETURN"] + FEES_RT_MAIN / tr["sl_pct"]).mean()),
-               "ev_train_net_005": float(tr["NET_RETURN"].mean()),
-               "sl_pct_median": float(tr["sl_pct"].median()),
-               "models": {}}
+    # ── Naïf E0 (référence de placement) ───────────────────────────────────
+    if "E0_grid" not in labelled:
+        fallback = next(iter(labelled))
+        print(f"WARN E0 non admissible → référence naïve = {fallback}", flush=True)
+        naive_all = labelled[fallback]
+    else:
+        naive_all = labelled["E0_grid"]
+    naive_val = pd.concat([_subset(naive_all, *RANGES["val2022"]),
+                           _subset(naive_all, *RANGES["val2023"])],
+                          ignore_index=True)
+    naive_stats = {
+        "val_all": trade_stats(naive_val, _period_days(*RANGES["val2022"]) + _period_days(*RANGES["val2023"])),
+        "val_2022": trade_stats(_subset(naive_all, *RANGES["val2022"]), _period_days(*RANGES["val2022"])),
+        "val_2023": trade_stats(_subset(naive_all, *RANGES["val2023"]), _period_days(*RANGES["val2023"])),
+        "executable_val_all": trade_stats(executable_sequence(naive_val),
+                                          _period_days(*RANGES["val2022"]) + _period_days(*RANGES["val2023"])),
+        "exec_2022": trade_stats(
+            executable_sequence(_subset(naive_all, *RANGES["val2022"])),
+            _period_days(*RANGES["val2022"])),
+        "exec_2023": trade_stats(
+            executable_sequence(_subset(naive_all, *RANGES["val2023"])),
+            _period_days(*RANGES["val2023"])),
+    }
 
-        sets = {"M0": ["sl_pct"], "M1": market_cols, "M2": ["sl_pct", *market_cols]}
-        train = tr.reset_index(drop=True)
-        val = labelled[(labelled["ts"] >= RANGES["val2022"][0])
-                       & (labelled["ts"] < RANGES["val2023"][1])].reset_index(drop=True)
+    # ── Identification M0/M1/M2 + sélection M2, par config ─────────────────
+    sets = {"M0": ["sl_pct"], "M1": market_cols, "M2": ["sl_pct", *market_cols]}
+    for cfg in configs:
+        if not cfg.get("admissible") or cfg["name"] not in labelled:
+            continue
+        df = labelled[cfg["name"]]
+        train = _subset(df, train_lo, train_hi).reset_index(drop=True)
+        val = pd.concat([_subset(df, *RANGES["val2022"]),
+                         _subset(df, *RANGES["val2023"])]).reset_index(drop=True)
+        val["year"] = val["ts"].dt.year
         y_val = val["Y_TP_FIRST"].to_numpy(np.int64)
-        blocks_val = (val["ts"].to_numpy("datetime64[ns]").astype(np.int64)
-                      // 86_400_000_000_000)
-        blocks_train = (train["ts"].to_numpy("datetime64[ns]").astype(np.int64)
-                        // 86_400_000_000_000)
+        blocks_val = val["ts"].to_numpy("datetime64[ns]").astype(np.int64) // 86_400_000_000_000
 
         preds = {}
+        models = {}
         for mname, feats in sets.items():
-            kinds = ["logit"] if args.skip_gbdt else ["logit", "gbdt"]
-            for kind in kinds:
+            for kind in (["logit"] if args.skip_gbdt else ["logit", "gbdt"]):
                 oof, pv = walk_forward(train, val, feats, kind)
                 preds[(mname, kind)] = (oof, pv)
-                tr_m = _metrics(train["Y_TP_FIRST"].to_numpy(np.int64), oof) \
-                    if np.isfinite(oof).sum() > 100 else {}
-                row["models"][f"{mname}_{kind}"] = {
-                    "train_oof": tr_m,
+                models[f"{mname}_{kind}"] = {
                     "val_all": _metrics(y_val, pv),
-                    "val_2022": _metrics(y_val[val["year"].to_numpy() == 2022],
-                                         pv[val["year"].to_numpy() == 2022]),
-                    "val_2023": _metrics(y_val[val["year"].to_numpy() == 2023],
-                                         pv[val["year"].to_numpy() == 2023]),
+                    "val_2022": _metrics(y_val[val["year"] == 2022], pv[val["year"] == 2022]),
+                    "val_2023": _metrics(y_val[val["year"] == 2023], pv[val["year"] == 2023]),
                 }
-                if mname == "M2" and kind == "logit":
-                    oof2, pv2 = oof, pv
-                if mname == "M0" and kind == "logit":
-                    oof0, pv0 = oof, pv
+        delta = _boot_delta(y_val, preds[("M0", "logit")][1],
+                            preds[("M2", "logit")][1], blocks_val)
+        meta[cfg["name"]].update({"models": models,
+                                  "delta_auc_M2_M0_val": delta,
+                                  "sl_pct_median": float(train["sl_pct"].median()),
+                                  "tp_r_median": float(train["tp_r"].median())})
 
-        delta = _boot_delta(y_val, pv0, pv2, blocks_val)
-        row["delta_auc_M2_M0_val"] = delta
-        oof_ok = np.isfinite(preds[("M0", "logit")][0]) & np.isfinite(preds[("M2", "logit")][0])
-        if oof_ok.sum() > 100:
-            row["delta_auc_M2_M0_train"] = _boot_delta(
-                train["Y_TP_FIRST"].to_numpy(np.int64)[oof_ok],
-                preds[("M0", "logit")][0][oof_ok],
-                preds[("M2", "logit")][0][oof_ok],
-                blocks_train[oof_ok])
-        else:
-            row["delta_auc_M2_M0_train"] = {"delta_auc": float("nan"),
-                                            "ci95": [float("nan")] * 2,
-                                            "p_delta_le_0": None, "n_boot": 0}
-
-        # ── Économie : p_TP, p_SL calibrés, EV nette, abstention ────────────
+        # Sélection économique M2 (seuils gelés TRAIN)
+        oof2, pv2 = preds[("M2", "logit")]
         y_sl = train["Y_SL_FIRST"].to_numpy(np.int64)
         oof_sl = np.full(len(train), np.nan)
+        starts, ends = train["LABEL_START"].to_numpy(), train["LABEL_END"].to_numpy()
         bounds = np.linspace(0, len(train), N_FOLDS + 1).astype(int)
         for k in range(1, N_FOLDS):
-            fold_start = train["label_start"].to_numpy()[bounds[k]]
-            trn = np.flatnonzero(train["label_end"].to_numpy() < fold_start - EMBARGO_BARS)
-            ten = np.flatnonzero(train["label_start"].to_numpy() >= fold_start)
+            fold_start = starts[bounds[k]]
+            trn = np.flatnonzero(ends < fold_start - EMBARGO_BARS)
+            ten = np.flatnonzero(starts >= fold_start)
             if trn.size < 200 or ten.size == 0 or np.unique(y_sl[trn]).size < 2:
                 continue
             oof_sl[ten] = _fit_logit(train[sets["M2"]].to_numpy()[trn], y_sl[trn],
                                      train["u"].to_numpy()[trn],
                                      train[sets["M2"]].to_numpy()[ten])
-        p_sl_raw = _fit_logit(train[sets["M2"]].to_numpy(), y_sl,
+        p_sl_val = _fit_logit(train[sets["M2"]].to_numpy(), y_sl,
                               train["u"].to_numpy(), val[sets["M2"]].to_numpy())
 
-        iso_tp = IsotonicRegression(out_of_bounds="clip")
-        ok_oof = np.isfinite(oof2)
-        if ok_oof.sum() > 100:
-            iso_tp.fit(oof2[ok_oof], train["Y_TP_FIRST"].to_numpy()[ok_oof])
-            p_tp = iso_tp.predict(pv2)
-        else:
-            p_tp = pv2
-        iso_sl = IsotonicRegression(out_of_bounds="clip")
-        ok_sl = np.isfinite(oof_sl)
-        if ok_sl.sum() > 100:
-            iso_sl.fit(oof_sl[ok_sl], y_sl[ok_sl])
-            p_sl = iso_sl.predict(p_sl_raw)
-        else:
-            p_sl = p_sl_raw
-        p_sl = np.clip(p_sl, 1e-6, 1 - 1e-6)
-        p_tp = np.clip(p_tp, 1e-6, 1 - 1e-6)
-        p_to = np.clip(1.0 - p_tp - p_sl, 1e-6, 1.0)
-        timeout_train = train[train["TIMEOUT"] == 1]
-        e_to = (float((timeout_train["NET_RETURN"]
-                       + FEES_RT_MAIN / timeout_train["sl_pct"]).mean())
-                if len(timeout_train) else 0.0)
+        def _calibrate(oof, y, raw):
+            iso = IsotonicRegression(out_of_bounds="clip")
+            ok = np.isfinite(oof)
+            if ok.sum() > 100 and len(np.unique(y[ok])) > 1:
+                iso.fit(oof[ok], y[ok])
+                return iso.predict(raw)
+            return raw
 
-        ev_pred = (p_tp * cfg["tp_r"] - p_sl
-                   + p_to * e_to - FEES_RT_MAIN / val["sl_pct"].to_numpy())
-        sel = ev_pred > 0.0
-        ev_005 = val.loc[sel, "NET_RETURN"].to_numpy()
-        ev_002 = ev_005 + (FEES_RT_MAIN - FEES_RT_REF) / val.loc[sel, "sl_pct"].to_numpy()
-        blocks_sel = blocks_val[sel]
-        row["economics"] = {
-            "e_to_train": e_to,
-            "coverage_val": float(sel.mean()),
-            "n_selected_val": int(sel.sum()),
-            "ev_selected_val_005": _boot_mean(ev_005, blocks_sel),
-            "ev_selected_val_002": _boot_mean(ev_002, blocks_sel),
-            "ev_all_val_005": float(val["NET_RETURN"].mean()),
-            "by_year": {
-                str(year): {
-                    "n_selected": int(((val["year"] == year) & sel).sum()),
-                    "ev_005": float(val.loc[(val["year"] == year) & sel, "NET_RETURN"].mean())
-                    if ((val["year"] == year) & sel).any() else float("nan"),
-                    "ev_002": float(
-                        (val.loc[(val["year"] == year) & sel, "NET_RETURN"]
-                         + (FEES_RT_MAIN - FEES_RT_REF) / val.loc[(val["year"] == year) & sel, "sl_pct"]).mean())
-                    if ((val["year"] == year) & sel).any() else float("nan"),
-                } for year in (2022, 2023)
-            },
+        p_tp = np.clip(_calibrate(oof2, train["Y_TP_FIRST"].to_numpy(), pv2), 1e-6, 1 - 1e-6)
+        p_sl = np.clip(_calibrate(oof_sl, y_sl, p_sl_val), 1e-6, 1 - 1e-6)
+        p_to = np.clip(1 - p_tp - p_sl, 1e-6, 1.0)
+        sl_mask = train["Y_SL_FIRST"] == 1
+        loss_gross = float((-train.loc[sl_mask, "GROSS_PCT"]).mean()) if sl_mask.any() else 0.02
+        to_mask = train["TIMEOUT"] == 1
+        to_gross = float(train.loc[to_mask, "GROSS_PCT"].mean()) if to_mask.any() else 0.0
+        ev_net = p_tp * TP_PCT - p_sl * loss_gross + p_to * to_gross - FEES_RT_MAIN
+
+        # seuil gelé sur TRAIN : EV nette prédite > 0 (OOF)
+        ev_oof = None
+        if np.isfinite(oof2).sum() > 100:
+            p_tp_oof = _calibrate(oof2, train["Y_TP_FIRST"].to_numpy(), oof2)
+            p_sl_oof = _calibrate(oof_sl, y_sl, oof_sl)
+            p_to_oof = np.clip(1 - p_tp_oof - p_sl_oof, 1e-6, 1.0)
+            ev_oof = (p_tp_oof * TP_PCT - p_sl_oof * loss_gross
+                      + p_to_oof * to_gross - FEES_RT_MAIN)
+        sel_train = (ev_oof > 0) if ev_oof is not None else np.zeros(len(train), bool)
+        sel_val = ev_net > 0
+        meta[cfg["name"]]["selection"] = {
+            "coverage_train": float(sel_train.mean()),
+            "coverage_val": float(sel_val.mean()),
+            "n_selected_train": int(sel_train.sum()),
+            "n_selected_val": int(sel_val.sum()),
+            "ev_pred_mean_val": float(ev_net.mean()),
+            "loss_gross_train": loss_gross,
+            "to_gross_train": to_gross,
+            "ev_selected_train": float(train.loc[sel_train, "NET_PCT"].mean())
+            if sel_train.any() else float("nan"),
+            "ev_selected_val_005": float(val.loc[sel_val, "NET_PCT"].mean())
+            if sel_val.any() else float("nan"),
         }
-        results.append(row)
-        print(f"OK {cfg['name']} n={len(tr)} dens={density:.2f} "
-              f"dAUC={delta['delta_auc']:+.4f} "
-              f"[{delta['ci95'][0]:+.4f};{delta['ci95'][1]:+.4f}] "
-              f"EV={row['economics']['ev_selected_val_005']['mean']:+.4f} "
-              f"nsel={int(sel.sum())}", flush=True)
+        meta[cfg["name"]]["_sel_val_mask"] = sel_val
+        meta[cfg["name"]]["_val_year"] = val["year"].to_numpy()
 
-    # ── BH sur la famille déclarée ──────────────────────────────────────────
-    family = [r for r in results if r.get("admissible")]
-    pvals = [(r["delta_auc_M2_M0_val"] or {}).get("p_delta_le_0") for r in family]
-    adjusted = bh([p if p is not None else np.nan for p in pvals])
-    for r, q in zip(family, adjusted):
-        r["bh_q"] = q
-        r["bh_pass"] = bool(q is not None and np.isfinite(q) and q < BH_FDR)
+    # ── BH sur la famille ───────────────────────────────────────────────────
+    tested = [c["name"] for c in configs
+              if c.get("admissible") and "delta_auc_M2_M0_val" in meta[c["name"]]]
+    q = bh([meta[n]["delta_auc_M2_M0_val"]["p_delta_le_0"] for n in tested])
+    for name, qq in zip(tested, q):
+        meta[name]["bh_q"] = qq
+        meta[name]["bh_pass"] = bool(np.isfinite(qq) and qq < BH_FDR)
 
-    for r in family:
-        d = r["delta_auc_M2_M0_val"]
-        e = r["economics"]
-        by = e["by_year"]
-        r["success"] = {
-            "auc_residual": bool(d["delta_auc"] > 0 and d["ci95"][0] > 0),
-            "bh_pass": r["bh_pass"],
-            "ev_positive_005": bool(e["ev_selected_val_005"]["mean"] > 0),
-            "n_trades": bool(e["n_selected_val"] >= 100),
-            "same_sign_years": bool(
-                np.isfinite(by["2022"]["ev_005"]) and np.isfinite(by["2023"]["ev_005"])
-                and by["2022"]["ev_005"] > 0 and by["2023"]["ev_005"] > 0),
-        }
-        r["success"]["all"] = all(r["success"].values())
+    # ── Choix gelé sur TRAIN : meilleure sélection M2 ──────────────────────
+    ranked = sorted(
+        [n for n in tested
+         if meta[n]["selection"]["n_selected_train"] >= 100
+         and np.isfinite(meta[n]["selection"]["ev_selected_train"])],
+        key=lambda n: meta[n]["selection"]["ev_selected_train"], reverse=True)
+    best = ranked[0] if ranked else (tested[0] if tested else None)
+    print(f"BEST_TRAIN {best}", flush=True)
 
+    # ── Vue trader : Naïf vs Sélectionné ───────────────────────────────────
+    trader = {"naive": naive_stats, "best_config": best}
+    if best:
+        df = labelled[best]
+        val = pd.concat([_subset(df, *RANGES["val2022"]),
+                         _subset(df, *RANGES["val2023"])]).reset_index(drop=True)
+        sel_mask = meta[best]["_sel_val_mask"]
+        sel = val[sel_mask].copy()
+        for year, (lo, hi) in (("2022", RANGES["val2022"]),
+                               ("2023", RANGES["val2023"])):
+            mask_y = val["year"].to_numpy() == int(year)
+            raw_y = val[mask_y]
+            sel_y = val[mask_y & sel_mask]
+            trader[f"selected_raw_{year}"] = trade_stats(raw_y, _period_days(lo, hi))
+            trader[f"selected_m2_{year}"] = trade_stats(sel_y, _period_days(lo, hi))
+            trader[f"selected_m2_{year}_exec"] = trade_stats(
+                executable_sequence(sel_y), _period_days(lo, hi))
+            if not args.no_random and len(sel_y):
+                trader[f"random_same_n_{year}"] = random_baseline(
+                    bars, len(sel_y), lo, hi, FEES_RT_MAIN)
+        trader["selected_m2_all"] = trade_stats(sel, _period_days(*RANGES["val2022"])
+                                                + _period_days(*RANGES["val2023"]))
+        trader["selected_m2_all_exec"] = trade_stats(
+            executable_sequence(sel),
+            _period_days(*RANGES["val2022"]) + _period_days(*RANGES["val2023"]))
+
+        try:
+            _plot_overview(OUT / "naive_vs_selected_overview.png",
+                           naive_val, sel, best)
+            _plot_candles(OUT / "sample_trades_candles.png", bars,
+                          naive_val, sel)
+            trader["plots"] = ["naive_vs_selected_overview.png",
+                               "sample_trades_candles.png"]
+        except Exception as exc:  # pragma: no cover - rendu best-effort
+            trader["plot_error"] = str(exc)
+
+    # ── Sorties ─────────────────────────────────────────────────────────────
     summary = {
         "generated_utc": datetime.now(timezone.utc).isoformat(),
         "protocol": {
-            "horizon": HORIZON, "sl_atr_mult": SL_ATR_MULT,
-            "sl_floor": SL_FLOOR, "sl_cap": SL_CAP,
-            "tp_r_grid": list(TP_R_GRID), "fees_rt_main": FEES_RT_MAIN,
-            "fees_rt_ref": FEES_RT_REF, "min_spacing_bars": MIN_SPACING_BARS,
+            "tp_pct_fixed": TP_PCT, "horizon": HORIZON,
+            "sl_atr_mult": SL_ATR_MULT, "sl_floor": SL_FLOOR, "sl_cap": SL_CAP,
+            "fees_rt_main": FEES_RT_MAIN, "fees_rt_ref": FEES_RT_REF,
+            "min_spacing_bars": MIN_SPACING_BARS,
             "density_range": [DENSITY_MIN, DENSITY_MAX],
             "n_folds": N_FOLDS, "embargo_bars": EMBARGO_BARS,
             "bootstrap": BOOTSTRAP, "seed": SEED, "bh_fdr": BH_FDR,
-            "n_hypotheses_declared": len(configs),
-            "n_hypotheses_tested": len(family),
+            "n_hypotheses_declared": len(configs), "n_hypotheses_tested": len(tested),
             "test_sealed": True, "data_cut": DATA_CUT,
+            "random_reps": RANDOM_REPS,
         },
         "expansion_q75_train": expansion_q,
         "market_features": market_cols,
-        "results": results,
+        "configs": [meta[c["name"]] for c in configs if c["name"] in meta],
+        "trader": trader,
         "verdict": {
-            "n_success": sum(1 for r in family if r["success"]["all"]),
-            "any_success": any(r["success"]["all"] for r in family),
+            "best_train_config": best,
+            "n_bh_pass": int(sum(1 for n in tested if meta[n]["bh_pass"])),
+            "any_residual_auc": bool(any(
+                meta[n]["delta_auc_M2_M0_val"]["delta_auc"] > 0
+                and meta[n]["delta_auc_M2_M0_val"]["ci95"][0] > 0 for n in tested)),
         },
     }
+    for name in list(meta):
+        meta[name].pop("_sel_val_mask", None)
+        meta[name].pop("_val_year", None)
     _atomic_json(OUT / "event_trigger_audit.json", summary)
     _atomic_json(OUT / "manifest.json", {
         "generated_utc": summary["generated_utc"],
-        "inputs": {
-            str(p.relative_to(REPO)): _sha256(p) for p in [
-                DATA / "BTCUSDT_5m_featured.parquet",
-                DATA / "BTCUSDT_1h_featured.parquet",
-                DATA / "BTCUSDT_4h_featured.parquet",
-                PLAN_DATA / "train_v3_mae_trade_h576_tp15_20" / "plans.parquet",
-                PLAN_DATA / "val_v3_mae_trade_h576_tp15_20" / "plans.parquet",
-            ] if p.exists()
-        },
+        "inputs": {str(p.relative_to(REPO)): _sha256(p) for p in [
+            DATA / "BTCUSDT_5m_featured.parquet",
+            DATA / "BTCUSDT_1h_featured.parquet",
+            DATA / "BTCUSDT_4h_featured.parquet",
+            PLAN_DATA / "train_v3_mae_trade_h576_tp15_20" / "plans.parquet",
+            PLAN_DATA / "val_v3_mae_trade_h576_tp15_20" / "plans.parquet",
+        ] if p.exists()},
     })
-    if events_out:
-        pd.concat(events_out, ignore_index=True).to_parquet(
-            OUT / "events.parquet", index=False)
 
-    lines = ["# Audit Event Trigger / baseline 1-D / méta-modèle", "",
-             f"Généré : {summary['generated_utc']}", "",
-             f"Hypothèses déclarées : {len(configs)} ; testées : {len(family)} ; "
-             f"succès complets : {summary['verdict']['n_success']}", "",
-             "| config | densité/j | n TRAIN | κ | u | N_eff | ΔAUC VAL | IC95 | q(BH) | EV 0,5% | n sel |",
-             "|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|"]
-    for r in family:
-        d = r["delta_auc_M2_M0_val"]
-        e = r["economics"]
-        lines.append(
-            f"| {r['config']} | {r['density_train']:.2f} | {r['n_train']} | "
-            f"{r['kappa_mean']:.1f} | {r['mean_uniqueness']:.3f} | {r['n_eff']:.0f} | "
-            f"{d['delta_auc']:+.4f} | [{d['ci95'][0]:+.4f};{d['ci95'][1]:+.4f}] | "
-            f"{r['bh_q']:.3f} | {e['ev_selected_val_005']['mean']:+.4f} | "
-            f"{e['n_selected_val']} |")
-    lines += ["", "## Lecture", "",
-              "Un ΔAUC positif sans EV nette positive ne franchit pas les frais.",
-              "Un succès exige les quatre conditions simultanément (voir JSON).", ""]
-    (OUT / "event_trigger_audit.md").write_text("\n".join(lines), encoding="utf-8")
+    _write_markdown(summary, trader, best, naive_stats)
     print(f"DONE {OUT / 'event_trigger_audit.json'}", flush=True)
     return 0
+
+
+def _fmt_pct(x) -> str:
+    return "—" if x is None or not np.isfinite(x) else f"{x*100:+.2f} %"
+
+
+def _write_markdown(summary, trader, best, naive_stats) -> None:
+    lines = ["# ADAN — Naïf vs Sélectionné (TP fixe +1,5 %)", "",
+             f"Généré : {summary['generated_utc']}", "",
+             "TP = entrée × 1,015 ; SL = clip(1,5 × ATR_1h, 1,667 %, 3 %) ; "
+             "horizon 576 barres. Frais 0,5 % RT. Base 100 $, notionnel fixe.",
+             "", f"Meilleure config sur TRAIN (gelée) : **{best}**", ""]
+
+    def cell(d, key):
+        if not d:
+            return "—"
+        v = d.get(key)
+        if v is None or (isinstance(v, float) and not np.isfinite(v)):
+            return "—"
+        if key == "n":
+            return str(int(v))
+        if key.endswith("_rate"):
+            return f"{v*100:.1f} %"
+        if "pct" in key and key.endswith("_mean"):
+            return f"{v*100:+.2f} %"
+        if key == "pnl_per_100_mean":
+            return f"{v:+.2f} $"
+        if key == "capital_end":
+            return f"{v:.2f} $"
+        if key.endswith("_h_median"):
+            return f"{v:.1f} h"
+        return f"{v:.2f}"
+
+    def rcell(rnd, key):
+        d = (rnd or {}).get(key)
+        if not d:
+            return "—"
+        v, lo, hi = d["mean"], d["ci95"][0], d["ci95"][1]
+        if not np.isfinite(v):
+            return "—"
+        if key.endswith("_rate"):
+            return f"{v*100:.1f} % [{lo*100:.1f} ; {hi*100:.1f}]"
+        if "pct" in key:
+            return f"{v*100:+.2f} % [{lo*100:+.2f} ; {hi*100:+.2f}]"
+        return f"{v:.2f}"
+
+    rows = [("Nombre de lignes", "n"),
+            ("Gain net moyen (0,2 % RT)", "net_pct_mean_ref"),
+            ("TP-first (contact avant SL)", "tp_first_rate"),
+            ("Contact +1,5 % (brut)", "tp_contact_rate"),
+            ("Clôture +1,5 %", "tp_close_rate"),
+            ("SL", "sl_rate"),
+            ("Timeout", "timeout_rate"),
+            ("Timeout clôturé au-dessus de l'entrée", "timeout_above_entry_rate"),
+            ("Temps médian TP", "time_to_tp_h_median"),
+            ("MAE moyenne", "mae_pct_mean"),
+            ("MFE moyenne", "mfe_pct_mean"),
+            ("Gain net moyen / trade", "net_pct_mean"),
+            ("Gain net / 100 $", "pnl_per_100_mean"),
+            ("Capital final 100 $", "capital_end"),
+            ("Trades / jour", "trades_per_day")]
+
+    for year in ("2022", "2023"):
+        naive = trader["naive"].get(f"val_{year}")
+        raw = trader.get(f"selected_raw_{year}")
+        sel = trader.get(f"selected_m2_{year}")
+        ex = trader.get(f"selected_m2_{year}_exec")
+        rnd = trader.get(f"random_same_n_{year}")
+        naive_ex = trader["naive"].get(f"exec_{year}")
+        n_raw = (raw or {}).get("n", 0)
+        n_sel = (sel or {}).get("n", 0)
+        n_ex = (ex or {}).get("n", 0)
+        cov = (n_sel / n_raw * 100) if n_raw else float("nan")
+        lines += [f"## {year} — Naïf vs Sélectionné", "",
+                  f"Occasions : {n_raw} disponibles, {n_sel} sélectionnées "
+                  f"({cov:.1f} %), {n_ex} exécutables en une seule position.",
+                  "",
+                  "| Indicateur | Naïf E0 | Naïf exécutable | Sélection brute | Sélection M2 | M2 exécutable (1 position) | Aléatoire même n |",
+                  "|---|---:|---:|---:|---:|---:|---:|"]
+        for lab, key in rows:
+            lines.append(f"| {lab} | {cell(naive, key)} | {cell(naive_ex, key)} | "
+                         f"{cell(raw, key)} | {cell(sel, key)} | {cell(ex, key)} | "
+                         f"{rcell(rnd, key)} |")
+        lines.append("")
+
+    lines += ["## Identification (résiduel marché au-dessus de la géométrie)", "",
+              "| config | ΔAUC(M2−M0) | IC95 | q(BH) |", "|---|---:|---|---:|"]
+    for c in summary["configs"]:
+        if "delta_auc_M2_M0_val" not in c:
+            continue
+        d = c["delta_auc_M2_M0_val"]
+        lines.append(f"| {c['config']} | {d['delta_auc']:+.4f} | "
+                     f"[{d['ci95'][0]:+.4f};{d['ci95'][1]:+.4f}] | "
+                     f"{c.get('bh_q', float('nan')):.3f} |")
+    lines += ["", "Graphiques : `naive_vs_selected_overview.png`, "
+              "`sample_trades_candles.png`.", ""]
+    (OUT / "event_trigger_audit.md").write_text("\n".join(lines), encoding="utf-8")
 
 
 if __name__ == "__main__":
