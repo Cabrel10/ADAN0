@@ -2678,3 +2678,48 @@ Nettoyage : suppression des JSONL créés par mes runs (`20261121_*`,
 3,9 à 6,0 Go libres. Les fichiers antérieurs au 21 nov sont conservés.
 
 Le manifeste du sweep consigne désormais `reward_collector: disabled`.
+
+## §36 (23 nov) — M3 apparié : la géométrie suffit, le marché n'ajoute rien
+
+`scripts/validation/m3_paired_baseline.py` → `reports/adan_v3/paired_baseline.{json,md}`
+
+Protocole gelé : mêmes lignes VAL, cible `Y_TP_FIRST`, fit TRAIN seul,
+logistique standardisée C=0,5 ; M0 = (sl_pct, tp_r, tp_pct) ; M1 = 24
+features de marché causales (5m/1h/4h) SANS géométrie ; M2 = M0+M1 ;
+bootstrap 400 rééchantillonnages par blocs de jours **et** par groupes
+d'état (les 8 plans d'un état partagent le même chemin de prix).
+
+| modèle | VAL 2022 | VAL 2023 | VAL complet | log-loss | Brier |
+|---|---:|---:|---:|---:|---:|
+| M0 géométrie | 0,5779 | 0,5660 | **0,5728** | 0,6854 | 0,2462 |
+| M1 marché seul | 0,5417 | 0,4820 | 0,5211 | 0,6978 | 0,2522 |
+| M2 géométrie+marché | 0,5789 | 0,5248 | 0,5600 | 0,6910 | 0,2487 |
+
+ΔAUC apparié :
+- M2 − M0 = **−0,0128** [−0,0317 ; +0,0052], P(Δ≤0) = 0,900 ;
+- M2 − M0 par groupes d'état = **−0,0128** [−0,0257 ; +0,0015], P = 0,955 ;
+- M2 − M1 = +0,0389 [+0,0292 ; +0,0496].
+
+EV nette à couverture fixe : **toutes négatives**, y compris top 10 %
+(M0 2022 −0,193 R ; 2023 −0,087 R). Ajouter le marché ne fait pas passer
+les frais.
+
+Conclusion mesurée : **aucun gain prédictif du marché au-delà de la
+géométrie**. Le marché seul est à peine au-dessus du hasard (0,521) et
+**sous** le hasard en 2023 (0,482). System One reste une **baseline de
+comparaison**, pas un modèle validé.
+
+### Décisions de méthode (patron, 23 nov)
+- Terminer le sweep v3 (C9/C10) sans changer d'objectif en cours de route.
+- Ne pas lancer les 500k PPO.
+- Phase de recherche ensuite, dans cet ordre : Event Trigger (CUSUM /
+  structurel) → Plan Generator ancré à un `event_id` → Meta-Modèle de
+  qualité (EV nette + LCB) → comparaison Contextual Bandit / SMDP / PPO 5m.
+- VAL devient jeu de développement ; TEST reste scellé ; FDR/FDX si
+  recherche de poches.
+- Sizing ADAN, paliers, risques : intangibles. Kelly rejeté.
+
+Corrections assumées de l'audit : `ent_coef` n'est pas une probabilité
+d'action ; avec p(EXIT)=3 %, la durée médiane est 1,9 h (pas 0,6 h) ;
+l'atténuation GAE est réelle mais le reward MTM dense n'est pas purement
+terminal.
