@@ -165,9 +165,28 @@ def _make_env(chunk: int, seed: int):
     # L'env démarre après `warmup_steps` (50) barres : la fenêtre couvrable
     # commence là, sinon la couverture ne peut jamais atteindre 100 %.
     start = int(getattr(inner, "step_in_chunk", 0))
-    if start < 0 or start >= ts.size:
-        raise RuntimeError(f"chunk {chunk}: invalid warmup offset {start}")
-    return inner, ts[start:]
+    # L'env tronque quand `step_in_chunk >= data_length - 1`
+    # (multi_asset_chunked_env.py) : la barre d'indice `data_length - 1`
+    # n'est JAMAIS stepée. `expected_ts` doit donc s'arrêter à
+    # `data_length - 2`, sinon la couverture plafonne à (n-1)/n et la boucle
+    # de `_run_rule` ne peut jamais sortir. Run du 23 nov : 2 x 49 901 pas
+    # puis reset, à l'infini (120 000 pas pour 49 902 attendus).
+    data_length = int(len(frame))
+    return inner, _expected_window(ts, start, data_length)
+
+
+def _expected_window(ts: np.ndarray, start: int, data_length: int) -> np.ndarray:
+    """Barres réellement stepables par l'env : indices `start`..`data_length-2`.
+
+    `multi_asset_chunked_env.step()` incrémente `step_in_chunk` puis tronque
+    dès `step_in_chunk >= data_length - 1` : la barre `data_length - 1` n'est
+    jamais observée. Inclure cette barre dans la fenêtre attendue rend la
+    couverture plafonnée à (n-1)/n et fait boucler `_run_rule` à l'infini.
+    """
+    stop = min(int(data_length) - 1, int(ts.size))
+    if start < 0 or start >= stop:
+        raise ValueError(f"invalid window start={start} stop={stop}")
+    return ts[start:stop]
 
 
 def _coverage(chunk: int, expected_ts: np.ndarray,
@@ -251,6 +270,7 @@ def _run_rule(rule: str, chunk: int, seed: int):
     state = _empty_rule()
     steps = 0
     resets = 0
+    last_visited = -1
     try:
         while True:
             ts_ns = int(env._current_bar_ts_ns())
@@ -339,6 +359,8 @@ def _run_rule(rule: str, chunk: int, seed: int):
                 elapsed = time.monotonic() - t0
                 print(f"RULE_PROGRESS chunk={chunk} rule={rule} "
                       f"steps={steps}/{expected_ts.size} "
+                      f"visited={len(state['visited_timestamps'])} "
+                      f"resets={resets} "
                       f"rate={steps / max(elapsed, 1e-9):.1f}/s "
                       f"rss={rss:.2f}Go", flush=True)
                 if steps % 20000 == 0:
@@ -348,6 +370,15 @@ def _run_rule(rule: str, chunk: int, seed: int):
             if len(state["visited_timestamps"]) >= expected_ts.size:
                 break
             if terminated or truncated:
+                # Filet de sécurité : si une passe complète n'ajoute plus aucun
+                # timestamp, insister ne peut que tourner à vide (cf. bug de
+                # frontière de chunk du 23 nov). On sort avec left_window et
+                # la couverture réelle est publiée telle quelle.
+                visited_now = len(state["visited_timestamps"])
+                if visited_now <= last_visited:
+                    state["left_window"] = True
+                    break
+                last_visited = visited_now
                 resets += 1
                 env.reset(seed=seed + resets)
                 _record_closures(env, state, ts_ns)

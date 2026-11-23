@@ -3002,3 +3002,29 @@ Rappel d'interprétation : 26,8 % de clôtures ≥ +1,5 % n'est pas comparable a
 45-55 % de « TP +2 % touché » : le MFE ne paie pas, la clôture paie.
 
 Sorties : `reports/adan_event_research/r48_endpoint_val.{json,md}`.
+
+## §39 bis (23 nov) — sweep v3 : frontière de chunk, la boucle infinie corrigée
+
+Symptôme : chunk 0/5, règle R0, `steps=120 000` pour **49 902** barres
+attendues, sans jamais terminer.
+
+Cause exacte, confirmée par l'arithmétique : `110 000 = 2 × 49 901 + 10 198`.
+`multi_asset_chunked_env.step()` incrémente `step_in_chunk` puis tronque dès
+`step_in_chunk >= data_length - 1` : la barre d'indice `data_length - 1`
+n'est **jamais** stepée. Or `_make_env` renvoyait `ts[start:]`, qui l'inclut.
+La couverture plafonne donc à 49 901/49 902 = 99,998 %, la condition de sortie
+`len(visited_timestamps) >= expected_ts.size` est inatteignable, et chaque
+`truncated` relance une passe identique. Le garde-fou 100× n'aurait déclenché
+qu'au bout de ~36 h, sans écrire de résultat.
+
+Correctif (aucune règle, aucun seuil, aucun contrat modifié) :
+- `_expected_window(ts, start, data_length)` renvoie `ts[start:data_length-1]`,
+  soit exactement les barres que l'env peut observer ;
+- filet de sécurité dans `_run_rule` : si une passe complète n'ajoute plus
+  aucun timestamp, on sort avec `left_window` au lieu de réessayer ;
+- `RULE_PROGRESS` publie désormais `visited` et `resets`, pour que ce type de
+  blocage soit visible au premier coup d'œil.
+
+Tests : `tests/test_sweep_v3_window.py` **4/4 PASS** (dont
+`2 × 49 901 + 10 198 = 110 000`, la signature exacte de l'ancien run).
+Run relancé sur chunk 0/5, mêmes règles, mêmes seuils.
