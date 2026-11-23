@@ -172,6 +172,10 @@ def _make_env(chunk: int, seed: int):
     # de `_run_rule` ne peut jamais sortir. Run du 23 nov : 2 x 49 901 pas
     # puis reset, à l'infini (120 000 pas pour 49 902 attendus).
     data_length = int(len(frame))
+    # `max_steps` (config = 25 000) tronque l'épisode au milieu d'une fenêtre
+    # de 49 901 barres. Le sweep parcourt une fenêtre, il n'entraîne pas :
+    # on cale l'horizon sur la fenêtre pour éviter une troncature artificielle.
+    inner.max_steps = data_length + int(start) + 1
     return inner, _expected_window(ts, start, data_length)
 
 
@@ -237,6 +241,7 @@ def _rule_summary(state: dict, steps: int, expected_ts: np.ndarray,
         "enter_requests": state["enter_requests"],
         "opens": state["opens"],
         "trades": n,
+        "kills": int(state.get("kills", 0)),
         "winrate": wins / n if n else None,
         "p_tp_before_sl": exits["TP"] / tp_sl if tp_sl else None,
         "ev_net_per_trade": sum(pnl) / n if n else None,
@@ -257,6 +262,23 @@ def _rule_summary(state: dict, steps: int, expected_ts: np.ndarray,
         "growth_check": growth,
         "steps_including_replays": steps,
     }
+
+
+def _boundary_decision(is_kill: bool, visited_now: int,
+                       last_visited: int) -> str:
+    """Que faire quand l'env rend `terminated`/`truncated` en cours de chunk.
+
+    - `continue_after_kill` : kill drawdown. L'env a déjà fait son
+      `economic_reset` ; on marque le reset (C12) et on continue la fenêtre.
+    - `stop_no_progress` : une passe entière n'a rien ajouté → boucle à vide.
+    - `stop_unrecoverable` : autre terminaison (troncature, échec) → on
+      publie la couverture réelle.
+    """
+    if visited_now <= last_visited:
+        return "stop_no_progress"
+    if is_kill:
+        return "continue_after_kill"
+    return "stop_unrecoverable"
 
 
 def _run_rule(rule: str, chunk: int, seed: int):
@@ -370,19 +392,33 @@ def _run_rule(rule: str, chunk: int, seed: int):
             if len(state["visited_timestamps"]) >= expected_ts.size:
                 break
             if terminated or truncated:
-                # Filet de sécurité : si une passe complète n'ajoute plus aucun
-                # timestamp, insister ne peut que tourner à vide (cf. bug de
-                # frontière de chunk du 23 nov). On sort avec left_window et
-                # la couverture réelle est publiée telle quelle.
                 visited_now = len(state["visited_timestamps"])
-                if visited_now <= last_visited:
+                decision = _boundary_decision(is_kill, visited_now, last_visited)
+                if decision == "stop_no_progress":
+                    # Une passe complète n'ajoute plus aucun timestamp :
+                    # insister ne peut que tourner à vide (bug de frontière
+                    # de chunk du 23 nov).
                     state["left_window"] = True
                     break
+                if decision == "stop_unrecoverable":
+                    # Troncature/terminal hors kill et couverture incomplète :
+                    # on publie la couverture réelle, sans rejouer la fenêtre.
+                    state["left_window"] = True
+                    break
+                # Kill drawdown : l'env a DÉJÀ fait son economic_reset
+                # (nouvelle vie du portefeuille). Recharger le chunk depuis
+                # le début détruirait la couverture déjà acquise et rejouerait
+                # le même chemin. On marque le reset pour C12
+                # (`missing_reset_after_kill`) et on poursuit la même fenêtre.
                 last_visited = visited_now
                 resets += 1
-                env.reset(seed=seed + resets)
+                state["kills"] = int(state.get("kills", 0)) + 1
                 _record_closures(env, state, ts_ns)
                 state["pending_reset"] = True
+                print(f"KILL chunk={chunk} rule={rule} step={steps} "
+                      f"visited={visited_now} "
+                      f"reason={info.get('termination_reason', '?')} "
+                      f"equity={eq:.4f}", flush=True)
             if steps > expected_ts.size * 100:
                 raise RuntimeError(
                     f"chunk {chunk} rule {rule}: runaway resets prevented "

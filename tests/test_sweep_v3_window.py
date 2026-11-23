@@ -48,3 +48,23 @@ def test_coverage_is_full_on_expected_window():
     assert cov["coverage_frac"] == 1.0
     assert cov["missing_expected_bars"] == 0
     assert cov["duplicate_visits"] == 0
+
+
+def test_boundary_decision_kill_continues_window():
+    # Kill drawdown avec progrès : on continue la même fenêtre (reset marqué).
+    assert sweep._boundary_decision(True, visited_now=14_384,
+                                    last_visited=-1) == "continue_after_kill"
+
+
+def test_boundary_decision_no_progress_stops():
+    # Une passe entière sans nouveau timestamp : boucle à vide, on sort.
+    assert sweep._boundary_decision(True, visited_now=14_384,
+                                    last_visited=14_384) == "stop_no_progress"
+    assert sweep._boundary_decision(False, visited_now=0,
+                                    last_visited=0) == "stop_no_progress"
+
+
+def test_boundary_decision_truncation_stops():
+    # Troncature qui n'est pas un kill : on publie la couverture réelle.
+    assert sweep._boundary_decision(False, visited_now=25_000,
+                                    last_visited=-1) == "stop_unrecoverable"

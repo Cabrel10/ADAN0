@@ -3028,3 +3028,32 @@ Correctif (aucune règle, aucun seuil, aucun contrat modifié) :
 Tests : `tests/test_sweep_v3_window.py` **4/4 PASS** (dont
 `2 × 49 901 + 10 198 = 110 000`, la signature exacte de l'ancien run).
 Run relancé sur chunk 0/5, mêmes règles, mêmes seuils.
+
+## §39 ter (23 nov) — sweep v3 : le kill drawdown ne doit pas rejouer le chunk
+
+Deuxième blocage, indépendant de la frontière : au bar 14 384 du chunk 0
+(≈ 50 jours après le 1er janvier 2022), l'env rend `terminated` via
+`_check_drawdown_termination`. Le seuil est le `max_drawdown_pct` du palier
+(2,5 % à 3,75 %) : une règle qui entre partout (R0) le franchit vite. Le
+runner réagissait par `env.reset()`, qui **recharge le chunk depuis le début**
+→ même chemin, même kill, couverture bloquée à 29 %.
+
+S'y ajoutait `environment.max_steps = 25 000` pour une fenêtre de 49 901
+barres : même sans kill, la troncature temporelle aurait ramené au début.
+
+Contrainte du contrat : C12 (`check_growth_identity`) **exige** un marqueur
+`reset` immédiatement après chaque `kill`
+(`missing_reset_after_kill`). On ne peut donc pas ignorer le kill.
+
+Correctif (le contrat économique n'est pas modifié) :
+- `_boundary_decision(is_kill, visited, last_visited)` : un kill **poursuit la
+  même fenêtre** — l'env a déjà exécuté son `economic_reset` (nouvelle vie du
+  portefeuille) ; on marque `pending_reset` pour C12, sans recharger le chunk ;
+- une troncature qui n'est pas un kill, ou une passe sans nouveau timestamp,
+  sort avec `left_window` et publie la couverture réelle ;
+- `max_steps` est calé sur la longueur de la fenêtre (le sweep parcourt, il
+  n'entraîne pas) ;
+- chaque kill est tracé (`KILL ... reason=... equity=...`) et compté dans le
+  résumé (`kills`), pour que C10 sache combien de vies la règle a consommées.
+
+Tests : `tests/test_sweep_v3_window.py` **7/7 PASS**.
