@@ -2659,3 +2659,22 @@ négative même dans le meilleur quintile géométrique : −0,184 R (2022),
 Débit mesuré après corrections : 65–101 pas/s (R0/R1, chunk 4). Le sweep est
 relancé avec ces correctifs ; le manifeste est régénéré (ancien agrégat vide
 archivé). Aucun verdict C9/C10 avant 5/5.
+
+### §35 bis — deuxième cause de dégradation : RewardCollector de debug
+Le relancement du 23 nov a tourné 6 h 16 sur le chunk 0 **sans le finir** et
+avec une RSS montée à **4,28 Go** (au lieu de 0,7 Go au départ). Cause :
+`RewardCollector.log_step` écrit un **JSONL par pas** (1,9 Go/heure dans
+`logs/rewards/`) *et* conserve chaque dict en mémoire
+(`self.step_data[worker_id].append(data)`), non borné.
+
+Mesures : 14 pas/s avec le collecteur, **72,6 pas/s sans** (smoke 3 000 pas,
+chunk 0, 0 nouveau JSONL). Le collecteur est de la télémétrie pure : le
+désactiver (`REWARD_COLLECTOR_AVAILABLE = False`) ne change ni reward, ni
+action, ni comptabilité. Ajout d'un `RULE_PROGRESS` tous les 5 000 pas
+(étape, débit, RSS) et `gc.collect()` tous les 20 000 pas.
+
+Nettoyage : suppression des JSONL créés par mes runs (`20261121_*`,
+`20261123_*`, 2,1 Go) ; `logs/rewards` passe de 6,7 à 4,6 Go, disque de
+3,9 à 6,0 Go libres. Les fichiers antérieurs au 21 nov sont conservés.
+
+Le manifeste du sweep consigne désormais `reward_collector: disabled`.

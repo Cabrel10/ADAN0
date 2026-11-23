@@ -139,6 +139,13 @@ def _make_env(chunk: int, seed: int):
     économique par règle est inchangée ; seul le mode d'exécution diffère.
     """
     import run_ppo_train as rpt
+    import adan_trading_bot.environment.multi_asset_chunked_env as _envmod
+
+    # RewardCollector = outil de debug : il écrit un JSONL par pas (~1,9 Go/h)
+    # ET conserve tous les dicts en mémoire (RSS 4,3 Go après 6 h de sweep).
+    # Le désactiver ne change ni reward, ni action, ni comptabilité : c'est
+    # uniquement de la télémétrie. Mesuré : 14 pas/s avec, ~70-100 sans.
+    _envmod.REWARD_COLLECTOR_AVAILABLE = False
 
     env = rpt.build_env(str(S1_VAL), split="val")
     inner = env.env if hasattr(env, "env") else env
@@ -240,6 +247,7 @@ def _run_rule(rule: str, chunk: int, seed: int):
     env, expected_ts = _make_env(chunk, seed)
     expected_set = set(int(x) for x in expected_ts)
     smoke_steps = int(os.environ.get("ADAN_SWEEP_SMOKE_STEPS", "0") or 0)
+    t0 = time.monotonic()
     state = _empty_rule()
     steps = 0
     resets = 0
@@ -318,6 +326,23 @@ def _run_rule(rule: str, chunk: int, seed: int):
             _record_closures(env, state, ts_ns)
 
             steps += 1
+            if steps % 5000 == 0:
+                rss = 0.0
+                try:
+                    with open("/proc/self/status", encoding="ascii") as fh:
+                        for line in fh:
+                            if line.startswith("VmRSS:"):
+                                rss = int(line.split()[1]) / 1024 / 1024
+                                break
+                except OSError:
+                    pass
+                elapsed = time.monotonic() - t0
+                print(f"RULE_PROGRESS chunk={chunk} rule={rule} "
+                      f"steps={steps}/{expected_ts.size} "
+                      f"rate={steps / max(elapsed, 1e-9):.1f}/s "
+                      f"rss={rss:.2f}Go", flush=True)
+                if steps % 20000 == 0:
+                    gc.collect()
             if smoke_steps and steps >= smoke_steps:
                 break
             if len(state["visited_timestamps"]) >= expected_ts.size:
@@ -425,6 +450,7 @@ def _manifest(seed: int) -> dict:
             "ADAN_EVAL_SKIP_OBS": "1",
         },
         "fee_cost_threshold": 0.004,
+        "reward_collector": "disabled (debug JSONL: 1.9 Go/h + RSS 4.3 Go)",
         "slippage": "2 bps per side in fill prices",
     }
 
