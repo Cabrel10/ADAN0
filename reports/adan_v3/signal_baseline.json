@@ -1,0 +1,148 @@
+{
+ "generated_utc": "2026-11-23T14:26:35.241998+00:00",
+ "m1_unicity": {
+  "train": {
+   "disjoint_48h_windows": 796.0607638888889,
+   "horizon_bars": 576,
+   "horizon_hours": 48.0,
+   "kappa_max": 110,
+   "kappa_mean_covered": 65.95692506251513,
+   "kappa_p95": 106.0,
+   "mean_uniqueness": 0.01516141025452708,
+   "median_state_spacing_min": 280.0,
+   "n_eff_mean_uniqueness": 688.7222222221471,
+   "n_eff_sum_sq": 29229.157369250486,
+   "n_plans": 45426,
+   "n_states": 5565,
+   "plans_per_state": 8.162803234501348,
+   "span_days": 1592.1215277777778
+  },
+  "val": {
+   "disjoint_48h_windows": 362.9895833333333,
+   "horizon_bars": 576,
+   "horizon_hours": 48.0,
+   "kappa_max": 170,
+   "kappa_mean_covered": 80.83266889343821,
+   "kappa_p95": 156.0,
+   "mean_uniqueness": 0.012371235710630186,
+   "median_state_spacing_min": 175.0,
+   "n_eff_mean_uniqueness": 290.0312500000141,
+   "n_eff_sum_sq": 11791.10723253188,
+   "n_plans": 23444,
+   "n_states": 2996,
+   "plans_per_state": 7.825100133511349,
+   "span_days": 725.9791666666666
+  }
+ },
+ "m2_geometry_baseline": {
+  "blocks": {
+   "train_in_sample": {
+    "auc": 0.5680459714045292,
+    "auc_ci95_day_blocks": [
+     0.5607259106498355,
+     0.5749712661251667
+    ],
+    "n": 45426,
+    "n_day_blocks": 1286,
+    "positives": 24563
+   },
+   "val_2022": {
+    "auc": 0.5771064314567776,
+    "auc_ci95_day_blocks": [
+     0.5649039421681311,
+     0.5892102624278446
+    ],
+    "n": 16628,
+    "n_day_blocks": 314,
+    "positives": 8341
+   },
+   "val_2023": {
+    "auc": 0.5650579951454777,
+    "auc_ci95_day_blocks": [
+     0.5454410611011093,
+     0.5803147779212763
+    ],
+    "n": 6816,
+    "n_day_blocks": 213,
+    "positives": 3645
+   },
+   "val_all": {
+    "auc": 0.5720552235885136,
+    "auc_ci95_day_blocks": [
+     0.5618067327422998,
+     0.5836163220257632
+    ],
+    "n": 23444,
+    "n_day_blocks": 527,
+    "positives": 11986
+   }
+  },
+  "coef_standardized": [
+   0.18987670557121258,
+   -0.1532259261118821
+  ],
+  "ev_net_R_by_geometry_quintile": {
+   "2022": {
+    "mean_R_all": -0.29464960741643126,
+    "mean_R_by_quintile": [
+     -0.3528214078388149,
+     -0.3183920654336295,
+     -0.30237608930244586,
+     -0.30340555623704,
+     -0.18439625042078456
+    ],
+    "mean_R_top_quintile": -0.18439625042078456,
+    "n_by_quintile": [
+     3824,
+     4296,
+     3028,
+     2154,
+     3326
+    ],
+    "tp_first_rate_top_quintile": 0.6154539987973542
+   },
+   "2023": {
+    "mean_R_all": -0.141316978325373,
+    "mean_R_by_quintile": [
+     -0.14841811655793177,
+     -0.11102316511228164,
+     -0.14912699774733465,
+     -0.1938671033820169,
+     -0.057800627411741204
+    ],
+    "mean_R_top_quintile": -0.057800627411741204,
+    "n_by_quintile": [
+     1852,
+     875,
+     1536,
+     1577,
+     976
+    ],
+    "tp_first_rate_top_quintile": 0.6465163934426229
+   }
+  },
+  "intercept": 0.16603522772370188,
+  "mechanical": {
+   "auc_val_minus_sl_pct": 0.44573379625388865,
+   "auc_val_minus_tp_pct": 0.5378531601000609,
+   "auc_val_minus_tp_r": 0.5725597541403471
+  },
+  "model": "logistic(sl_pct, tp_pct) fit on TRAIN",
+  "mu": [
+   0.021156720331106233,
+   0.0175
+  ],
+  "sd": [
+   0.004396660839831843,
+   0.0025000000000000005
+  ]
+ },
+ "reference_s1": {
+  "note": "AUC System One rapport\u00e9e dans le fil d'audit ; \u00e0 recalculer sur la m\u00eame population pour comparaison stricte.",
+  "reported_auc_tp_first": 0.57
+ },
+ "sources": {
+  "train": "/home/ubuntu/webapp/MORNINGSTAR/ADAN0/data/plan_dataset/train_v3_mae_trade_h576_tp15_20",
+  "val": "/home/ubuntu/webapp/MORNINGSTAR/ADAN0/data/plan_dataset/val_v3_mae_trade_h576_tp15_20"
+ }
+}

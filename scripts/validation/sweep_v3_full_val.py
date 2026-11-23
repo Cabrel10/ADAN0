@@ -1,5 +1,11 @@
 #!/usr/bin/env python
-"""Durable lockstep R0-R5 sweep over the five chronological VAL chunks."""
+"""Durable R0-R5 sweep over the five chronological VAL chunks.
+
+Les règles sont exécutées séquentiellement (une à la fois) sur la MÊME
+fenêtre de chunk : six envs simultanés coûtent ≈ 3,5 Go et ont été tués par
+l'OOM killer le 20 nov 2026. Le protocole économique (fenêtre identique,
+seuils TRAIN gelés, seed 1729) est inchangé.
+"""
 from __future__ import annotations
 
 import argparse
@@ -15,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 REPO = Path(__file__).resolve().parents[2]
 WORKTREE = Path(os.environ.get(
@@ -90,7 +97,8 @@ def _empty_rule():
         "trade_records": [], "equity_trace": [], "fees_usd": 0.0,
         "enter_requests": 0, "opens": 0, "action_counts": [0, 0, 0, 0],
         "visited_timestamps": set(), "closed_cursor": 0,
-        "pending_reset": False,
+        "pending_reset": False, "left_window": False,
+        "opens_cumulative": 0,
     }
 
 
@@ -120,37 +128,47 @@ def _record_closures(env, state: dict, ts_ns: int) -> None:
     state["closed_cursor"] = len(receipts)
 
 
-def _make_envs(chunk: int, seed: int):
+def _make_env(chunk: int, seed: int):
+    """Build ONE env on the requested chunk (peak RSS ≈ 0.6 Go).
+
+    FIX 21 nov : les six règles sont exécutées SÉQUENTIELLEMENT, un env à la
+    fois. Le run du 20 nov 22:03 construisait les six envs simultanément
+    (≈ 3,5 Go) et a été tué par l'OOM killer après le 3e chargement, sans
+    traceback. Chaque règle parcourt la MÊME fenêtre de chunk (assertion
+    d'égalité des timestamps dans `run_chunk`), donc la comparaison
+    économique par règle est inchangée ; seul le mode d'exécution diffère.
+    """
     import run_ppo_train as rpt
 
-    envs, observations, expected_ts = [], [], None
-    for rule_id, _rule in enumerate(RULES):
-        env = rpt.build_env(str(S1_VAL), split="val")
-        inner = env.env if hasattr(env, "env") else env
-        inner.max_chunks_per_episode = 1
-        inner.config.setdefault("environment", {})[
-            "max_chunks_per_episode"] = 1
-        inner.config["environment"]["start_chunk_index"] = int(chunk)
-        obs, _ = env.reset(seed=seed)
-        tfs = next(iter(inner.current_data.values()))
-        frame = tfs.get("5m")
-        if frame is None or frame.empty:
-            raise RuntimeError(f"chunk {chunk}: 5m dataset unavailable")
-        ts = np.asarray(frame.index.asi8, dtype=np.int64)
-        if expected_ts is None:
-            expected_ts = ts
-        elif not np.array_equal(expected_ts, ts):
-            raise RuntimeError("rules do not share identical chunk timestamps")
-        envs.append(inner)
-        observations.append(obs)
-    return envs, observations, expected_ts
+    env = rpt.build_env(str(S1_VAL), split="val")
+    inner = env.env if hasattr(env, "env") else env
+    inner.max_chunks_per_episode = 1
+    inner.config.setdefault("environment", {})[
+        "max_chunks_per_episode"] = 1
+    inner.config["environment"]["start_chunk_index"] = int(chunk)
+    env.reset(seed=seed)
+    tfs = next(iter(inner.current_data.values()))
+    frame = tfs.get("5m")
+    if frame is None or frame.empty:
+        raise RuntimeError(f"chunk {chunk}: 5m dataset unavailable")
+    # L'index peut être datetime64[us] (pandas récent) : `asi8` ne donne alors
+    # pas des nanosecondes. On normalise en ns pour coller à
+    # `_current_bar_ts_ns()` (pd.Timestamp(...).value).
+    ts = pd.DatetimeIndex(frame.index).as_unit("ns").asi8.astype(np.int64)
+    # L'env démarre après `warmup_steps` (50) barres : la fenêtre couvrable
+    # commence là, sinon la couverture ne peut jamais atteindre 100 %.
+    start = int(getattr(inner, "step_in_chunk", 0))
+    if start < 0 or start >= ts.size:
+        raise RuntimeError(f"chunk {chunk}: invalid warmup offset {start}")
+    return inner, ts[start:]
 
 
 def _coverage(chunk: int, expected_ts: np.ndarray,
               visited: set[int], visits: int) -> dict:
-    ordered = np.asarray(sorted(visited), dtype=np.int64)
     expected_set = set(int(x) for x in expected_ts)
-    missing = expected_set.difference(visited)
+    covered = visited & expected_set
+    ordered = np.asarray(sorted(covered), dtype=np.int64)
+    missing = expected_set.difference(covered)
     holes = int(sum(
         max(0, int((right - left) // BAR_NS) - 1)
         for left, right in zip(ordered, ordered[1:])))
@@ -162,6 +180,7 @@ def _coverage(chunk: int, expected_ts: np.ndarray,
         "visited_bars": int(ordered.size),
         "coverage_frac": float(ordered.size / expected_ts.size),
         "duplicate_visits": max(0, int(visits) - int(ordered.size)),
+        "extra_bars_outside_window": int(len(visited) - len(covered)),
         "missing_expected_bars": len(missing),
         "holes_5m": holes,
         "start_ts": int(expected_ts[0]),
@@ -214,21 +233,23 @@ def _rule_summary(state: dict, steps: int, expected_ts: np.ndarray,
     }
 
 
-def run_chunk(chunk: int, seed: int) -> dict:
-    envs, observations, expected_ts = _make_envs(chunk, seed)
-    states = [_empty_rule() for _ in RULES]
-    visited_union: set[int] = set()
+def _run_rule(rule: str, chunk: int, seed: int):
+    """Walk ONE rule over the chunk with a single env (RSS ≈ 0.6 Go)."""
+    import gc
+
+    env, expected_ts = _make_env(chunk, seed)
+    expected_set = set(int(x) for x in expected_ts)
+    smoke_steps = int(os.environ.get("ADAN_SWEEP_SMOKE_STEPS", "0") or 0)
+    state = _empty_rule()
     steps = 0
-    collective_resets = 0
-    while True:
-        timestamps = [int(env._current_bar_ts_ns()) for env in envs]
-        if len(set(timestamps)) != 1:
-            raise RuntimeError(
-                f"lockstep timestamp mismatch at step {steps}: {timestamps}")
-        ts_ns = timestamps[0]
-        terminal_flags = []
-        for i, (rule, env, state) in enumerate(zip(RULES, envs, states)):
-            visited_union.add(ts_ns)
+    resets = 0
+    try:
+        while True:
+            ts_ns = int(env._current_bar_ts_ns())
+            if ts_ns not in expected_set:
+                # The env crossed the chunk boundary (last bar not stepped).
+                state["left_window"] = True
+                break
             state["visited_timestamps"].add(ts_ns)
             mask = np.asarray(env.action_masks(), dtype=np.int8).reshape(-1)
             if mask.size != 4 or not np.any(mask > 0):
@@ -270,11 +291,14 @@ def run_chunk(chunk: int, seed: int) -> dict:
             if mask[action] <= 0:
                 raise RuntimeError(f"{rule}: attempted action outside mask")
             state["action_counts"][action] += 1
-            obs, _reward, terminated, truncated, info = env.step(
+            _obs, _reward, terminated, truncated, info = env.step(
                 np.asarray([action], dtype=np.int64))
-            observations[i] = obs
             info = info or {}
-            state["opens"] += int(info.get("executed_trades_opened", 0) or 0)
+            # `executed_trades_opened` est un COMPTEUR CUMULÉ (metrics.py) :
+            # l'ajouter tel quel gonflait `opens` (4269 pour 3 ENTER).
+            opens_cum = int(info.get("executed_trades_opened", 0) or 0)
+            state["opens"] += max(0, opens_cum - state["opens_cumulative"])
+            state["opens_cumulative"] = opens_cum
             components = info.get("reward_components") or {}
             state["fees_usd"] += float(components.get("entry_fee", 0.0) or 0.0)
             state["fees_usd"] += float(components.get("exit_fee", 0.0) or 0.0)
@@ -292,45 +316,76 @@ def run_chunk(chunk: int, seed: int) -> dict:
                 "in_market": in_pos,
             })
             _record_closures(env, state, ts_ns)
-            terminal_flags.append(bool(terminated or truncated))
 
-        steps += 1
-        visited_union.add(ts_ns)
-        coverage_frac = len(visited_union) / expected_ts.size
-        if coverage_frac >= 1.0:
-            break
-        if any(terminal_flags):
-            collective_resets += 1
-            for i, env in enumerate(envs):
-                obs, _ = env.reset(seed=seed + collective_resets)
-                observations[i] = obs
-                _record_closures(env, states[i], ts_ns)
-                states[i]["pending_reset"] = True
-        if steps > expected_ts.size * 100:
+            steps += 1
+            if smoke_steps and steps >= smoke_steps:
+                break
+            if len(state["visited_timestamps"]) >= expected_ts.size:
+                break
+            if terminated or truncated:
+                resets += 1
+                env.reset(seed=seed + resets)
+                _record_closures(env, state, ts_ns)
+                state["pending_reset"] = True
+            if steps > expected_ts.size * 100:
+                raise RuntimeError(
+                    f"chunk {chunk} rule {rule}: runaway resets prevented "
+                    "≥99% coverage")
+    finally:
+        env.close()
+        gc.collect()
+    return state, expected_ts, steps, resets
+
+
+def run_chunk(chunk: int, seed: int) -> dict:
+    states: dict[str, dict] = {}
+    steps_per_rule: dict[str, int] = {}
+    resets_per_rule: dict[str, int] = {}
+    expected_ts = None
+    visited_union: set[int] = set()
+    total_env_steps = 0
+    for rule in RULES:
+        state, ts, steps, resets = _run_rule(rule, chunk, seed)
+        if expected_ts is None:
+            expected_ts = ts
+        elif not np.array_equal(expected_ts, ts):
             raise RuntimeError(
-                f"chunk {chunk}: runaway resets prevented ≥99% coverage")
+                f"chunk {chunk}: rules do not share identical window")
+        states[rule] = state
+        steps_per_rule[rule] = steps
+        resets_per_rule[rule] = resets
+        visited_union |= state["visited_timestamps"]
+        total_env_steps += steps
 
+    duplicates = sum(
+        max(0, steps_per_rule[rule] - len(states[rule]["visited_timestamps"]))
+        for rule in RULES)
     per_rule_coverage = {
-        rule: _coverage(chunk, expected_ts, state["visited_timestamps"], steps)
-        for rule, state in zip(RULES, states)
+        rule: _coverage(chunk, expected_ts,
+                        states[rule]["visited_timestamps"],
+                        steps_per_rule[rule])
+        for rule in RULES
     }
-    coverage = _coverage(chunk, expected_ts, visited_union, steps)
+    coverage = _coverage(chunk, expected_ts, visited_union,
+                         len(visited_union) + duplicates)
     coverage.update({
-        "collective_resets": collective_resets,
+        "collective_resets": sum(resets_per_rule.values()),
+        "resets_per_rule": resets_per_rule,
         "per_rule": per_rule_coverage,
     })
     rules = {
-        rule: _rule_summary(state, steps, expected_ts, chunk)
-        for rule, state in zip(RULES, states)
+        rule: _rule_summary(states[rule], steps_per_rule[rule],
+                            expected_ts, chunk)
+        for rule in RULES
     }
-    for env in envs:
-        env.close()
     return {
         "chunk": chunk,
         "coverage": coverage,
         "rules": rules,
-        "lockstep_steps": steps,
-        "collective_resets": collective_resets,
+        "execution_mode": "sequential_rules_identical_window",
+        "steps_per_rule": steps_per_rule,
+        "total_env_steps": total_env_steps,
+        "collective_resets": sum(resets_per_rule.values()),
         "duration_seconds": None,
     }
 
@@ -346,7 +401,8 @@ def _manifest(seed: int) -> dict:
     except subprocess.CalledProcessError:
         worktree_commit = runner_commit = "unknown"
     return {
-        "protocol": "VAL v3 lockstep R0-R5",
+        "protocol": "VAL v3 identical-window sequential rules R0-R5 "
+                    "(memory-bounded: one env at a time)",
         "seed": int(seed),
         "split": "val",
         "mdp_version": "v4",

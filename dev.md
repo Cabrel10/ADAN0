@@ -2596,3 +2596,66 @@ publie C9/C10 qu'à 5/5.
 Validation pré-lancement : compilation Python OK ; fixture de rapport 0/5
 avec métriques nulles et fixture 5/5 avec C9/C10 OK. Aucun chunk n'a encore
 été exécuté à cette étape ; pas de verdict sweep.
+
+## §35 (23 nov) — état réel du sweep, M1/M2 (unicité + géométrie), runner corrigé
+
+### Contrôle d'état (6 points, 23 nov)
+- Aucun processus `sweep_v3_full_val.py` / `v3_report.py` actif.
+- `CHUNK_DONE` : **0** ; `sweep_v3.log` s'arrête à `CHUNK_START 0/5`.
+- Agrégat `reports/adan_v3/sweep_v3_val.json` : `completed_chunks=[]`.
+- Commits : worktree `0276778` (arbre propre, HEAD détaché), ADAN0 `4747331`.
+  Les modifications C9–C12 annoncées sont bien dans `0276778`/`4747331` ;
+  l'échec `Not currently on any branch` était un no-op (rien à committer).
+- Cause de la mort du run du 20 nov 22:03 : **OOM**, pas un bug de code.
+  `_make_envs` construisait **six** envs simultanés (~0,6 Go chacun, mesuré),
+  soit ~3,5 Go sur une machine à ~3 Go disponibles ; le 4e chargement tuait le
+  processus sans traceback.
+
+### M1 — unicité des plans (horizon 576 barres = 48 h)
+`scripts/validation/m1m2_signal_baseline.py` → `reports/adan_v3/signal_baseline.{json,md}`
+
+| split | plans | états | plans/état | espacement médian | κ moyen | κ max | u moyen | N_eff (n·ū) | fenêtres 48 h disjointes |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| TRAIN | 45 426 | 5 565 | 8,16 | 280 min | 65,96 | 110 | 0,0152 | **689** | 796 |
+| VAL | 23 444 | 2 996 | 7,83 | 175 min | 80,83 | 170 | 0,0124 | **290** | 363 |
+
+Le chevauchement est massif : ~66 plans couvrent chaque barre en TRAIN. Le
+nombre effectif d'observations indépendantes est de l'ordre de **700**, pas
+45 426 — pour ~339 k paramètres. L'optimisme des scores TRAIN est la
+conséquence attendue.
+
+### M2 — baseline géométrique sur TP_FIRST (logistique `sl_pct`, `tp_pct`, fit TRAIN)
+| bloc | AUC | IC95 (blocs de jours) |
+|---|---:|---|
+| VAL 2022 | 0,5771 | [0,5649 ; 0,5892] |
+| VAL 2023 | 0,5651 | [0,5454 ; 0,5803] |
+| VAL complet | 0,5721 | [0,5618 ; 0,5836] |
+| TRAIN in-sample | 0,5680 | [0,5607 ; 0,5750] |
+
+Baselines mécaniques VAL : `AUC(−tp_r) = 0,5726`, `AUC(−sl_pct) = 0,4457`,
+`AUC(−tp_pct) = 0,5379`.
+
+**Conséquence directe :** l'AUC System One rapportée (0,57) est au niveau de
+la géométrie seule, et une unique variable mécanique (`−tp_r`) fait 0,5726.
+Aucun supplément de marché n'est démontré par ces chiffres. L'EV nette reste
+négative même dans le meilleur quintile géométrique : −0,184 R (2022),
+−0,058 R (2023).
+
+### Corrections du runner avant relance
+1. **Exécution séquentielle** des six règles (un env à la fois) au lieu de six
+   envs simultanés — même fenêtre de chunk, même seed, même seuils ; seule la
+   mémoire change (~0,6 Go au lieu de ~3,5 Go).
+2. **Horodatage** : l'index 5m est en `datetime64[us]` (pandas récent) ;
+   `asi8` renvoyait des microsecondes alors que `_current_bar_ts_ns()` renvoie
+   des nanosecondes. Normalisation `as_unit("ns")`.
+3. **Fenêtre couvrable** : l'env démarre après `warmup_steps` (50 barres) ;
+   la couverture est calculée sur `[offset, fin]`, sinon 100 % est impossible.
+4. **`opens`** : `executed_trades_opened` est un compteur cumulé ; le runner
+   prenait la valeur absolue (4 269 « ouvertures » pour 3 ENTER). Delta
+   désormais.
+5. La couverture n'accepte que les barres de la fenêtre attendue
+   (`extra_bars_outside_window` compté séparément).
+
+Débit mesuré après corrections : 65–101 pas/s (R0/R1, chunk 4). Le sweep est
+relancé avec ces correctifs ; le manifeste est régénéré (ancien agrégat vide
+archivé). Aucun verdict C9/C10 avant 5/5.
