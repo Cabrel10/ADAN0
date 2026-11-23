@@ -2723,3 +2723,97 @@ Corrections assumées de l'audit : `ent_coef` n'est pas une probabilité
 d'action ; avec p(EXIT)=3 %, la durée médiane est 1,9 h (pas 0,6 h) ;
 l'atténuation GAE est réelle mais le reward MTM dense n'est pas purement
 terminal.
+
+## §37 (23 nov) — Protocole de recherche GELÉ avant tout regard sur VAL
+
+Enregistré **avant** la construction de la nouvelle génération d'événements.
+Objet : isoler successivement l'événement, le plan et la décision, au lieu de
+réentraîner un classifieur sur la population actuelle. Ce protocole ne
+remplace pas le contrat MDP v4 (sweep v3 en cours) : il le suit.
+
+### 37.1 Règles de conduite
+- Aucune variante n'est choisie sur un résultat VAL. Les grilles et les
+  critères ci-dessous sont figés ; VAL sert au **diagnostic** de la variante
+  déjà choisie sur TRAIN.
+- Tout choix interne (seuils de déclencheur, hyperparamètres, calibration)
+  se fait en **walk-forward dans TRAIN** uniquement.
+- TEST reste scellé : une seule évaluation finale, après gel de
+  l'architecture. Si TEST est ouvert, il est consommé et ne sert plus.
+- Toute recherche de poche (sous-groupe, seuil, paire) est corrigée par
+  **Benjamini–Hochberg** au taux 5 % sur l'ensemble des tests déclarés.
+- Un résultat négatif est publié tel quel ; pas de « sauvetage » par
+  réajustement de seuil sur VAL.
+
+### 37.2 Événements (E) — étape 1
+Candidats, tous causaux (calculés sur les barres ≤ t, exécution à l'open t+1) :
+- **E0** : événements actuels du `plan_dataset` (référence).
+- **E1** : CUSUM sur le log-prix, normalisé par volatilité glissante :
+  `S_t = max(0, S_{t-1} + (r_t − μ)/σ_t)` (et symétrique) ; déclenchement
+  quand `S_t ≥ h`. Grille : `h ∈ {0,5 ; 1 ; 1,5 ; 2 ; 2,5 ; 3}`,
+  `σ` sur `{1h ; 4h ; 24h}` (12 configurations). Le seuil **2 %** de la
+  littérature n'est pas un défaut : il est testé comme les autres.
+- **E2** : filtre structurel simple, sans indicateur propriétaire :
+  cassure de Donchian(96 barres) confirmée par expansion de volatilité
+  (`ATR14/ATR50 ≥ q75` TRAIN) ou par compression préalable
+  (`ATR14/ATR50 ≤ q25` TRAIN), une seule règle par variante.
+
+Contraintes de recevabilité, mesurées sur TRAIN en walk-forward :
+- densité non dégénérée : médiane ∈ [0,5 ; 20] événements/jour ;
+- pas de doublon : un événement par barre au plus, `event_id` unique ;
+- recouvrement des fenêtres 48 h déclaré (N_eff recalculé) ;
+- aucune fuite : `event_ts` strictement antérieur à la première barre du plan.
+
+Le choix entre E0/E1/E2 ne se fait **pas** sur l'AUC : il se fait sur l'EV
+nette hors échantillon obtenue à l'étape 3, à couverture et coûts identiques.
+
+### 37.3 Plans (P) — étape 2
+Tous les plans d'un événement sont ancrés au même `event_id` et au même
+prix d'entrée (open de la barre suivante). Géométries :
+- `SL ∈ {1,0 ; 1,5 ; 2,0 ; 2,5} × ATR14` ;
+- `TP_r ∈ {1,5 ; 2,0 ; 3,0}` ;
+- horizon fixe 576 barres (48 h), identique au contrat actuel.
+Soit 12 plans/événement (contre ~8 aujourd'hui). Le nombre de plans n'est
+plus une pseudo-augmentation d'échantillon : l'unité d'inférence est
+l'`event_id`, et tout bootstrap/CV se fait par blocs d'`event_id`.
+
+Libellés : `TP_FIRST`, `SL_FIRST`, `TIMEOUT` + `NET_RETURN` en R, coûts
+comptés une seule fois (2 bps/côté dans les prix de fill + seuil de frais
+0,004 tel que déjà appliqué). Conventions d'exécution inchangées.
+
+### 37.4 Méta-modèle de qualité (Q) — étape 3
+- Cible 3 classes + régression du rendement conditionnel au timeout.
+- Calibration obligatoire (isotonic ou Platt ajusté sur TRAIN-CV) ; rapport
+  log-loss, Brier, courbe de fiabilité par décile.
+- EV nette estimée : `EV = p_TP·r_TP − p_SL·1 + p_TO·E[r_TO|TO] − C_R`.
+- Décision d'entrée : `ENTER si LCB95(EV) > 0`, LCB par bootstrap de blocs
+  d'`event_id` (≥ 400 rééchantillonnages).
+- Références obligatoires sur les **mêmes lignes** : M0 géométrie seule,
+  S1 actuel, aléatoire apparié à la couverture.
+- Critère de succès (les trois, hors échantillon TRAIN walk-forward) :
+  1. `ΔAUC(Q − M0)` IC95 excluant 0 **et** Δlog-loss < 0 ;
+  2. EV nette sélectionnée > 0 après coûts, à couverture déclarée ;
+  3. ≥ 100 trades et même signe d'EV sur deux folds consécutifs.
+Si (1) passe mais (2) échoue → aucun avantage économique ; le méta-modèle
+n'est pas retenu.
+
+### 37.5 Décision (D) — étape 4
+Trois architectures, mêmes événements, mêmes plans, mêmes protections
+mécaniques TP/SL vérifiées toutes les 5 minutes :
+- **A — Contextual Bandit** : ENTER/WAIT à l'événement, puis exécution
+  jusqu'à TP/SL/timeout.
+- **B — SMDP / Options** : décision à l'événement, puis HOLD/EXIT aux
+  points de contrôle 1 h / 4 h ; récompense cumulée sur la durée de
+  l'option et actualisation `γ^τ` (τ = pas écoulés).
+- **C — PPO 5m** : action à chaque barre (contrat actuel).
+
+Critère de rétention de PPO : son EV nette hors échantillon doit dépasser
+celle de A **et** de B avec LCB > 0. Si A suffit, PPO n'est pas justifié
+pour la transaction ; le sizing ADAN et les paliers restent inchangés dans
+tous les cas.
+
+### 37.6 Portes et sorties
+- Préflight dédié avant tout run long : intégrité des `event_id`, absence
+  de fuite, couverture, déterminisme (2 runs, hash), cohérence comptable.
+- Sorties durables : `reports/adan_v3/research/*.{json,md}`.
+- Aucun run long (500k ou équivalent) sans porte franchie et accord
+  explicite.
