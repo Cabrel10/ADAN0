@@ -1,7 +1,7 @@
 # ADAN0 — mémoire technique maître
 
 **Référence permanente pour les reprises de session.** État consolidé le
-2026-11-27 12:48 CET, à partir du code, des artefacts locaux et des rapports cités.
+2026-11-27 17:21 CET, à partir du code, des artefacts locaux et des rapports cités.
 Les affirmations sont qualifiées comme vérifiées, historiques ou encore à
 valider; les anciens résultats ne valent pas autorisation de trading.
 
@@ -20,10 +20,10 @@ valider; les anciens résultats ne valent pas autorisation de trading.
 - `Clock1h72hEnv` consomme maintenant quatre scores S1 de façon opt-in; les
   observations sans S1 conservent leur schéma précédent. Deux smoke PPO 10k
   passent, avec EV critic positive et au moins une entrée sur chaque année VAL.
-- Run final 500k en cours, BTC puis DOGE, seed 1729, checkpoints et évaluation
-  VAL indépendants à chaque 25k. Au dernier palier BTC terminé (375k), 2023
-  compte une clôture par scénario de frais; seuil d'activité du checkpoint
-  courant non satisfait et alerte inscrite.
+- Runs finaux 500k séquentiels, seed 1729, terminés pour BTC et DOGE.
+  Chacun a 20 évaluations VAL (25k–500k), rechargement/prédiction réussi;
+  la porte d'activité finale passe, mais la porte économique échoue. Aucun
+  modèle n'est promu au paper.
 - Au contrôle du 2026-11-27 11:17 UTC, le PID 310649 exécutait
   `scripts/monitoring/paper_live_72h.py --db reports/paper_live/paper_72h.db`.
   Le processus est un paper BTC uniquement, pas le PPO v2: le script génère un
@@ -32,11 +32,10 @@ valider; les anciens résultats ne valent pas autorisation de trading.
   `process_started`) et 0 trade. `orders_enabled=false`; aucun ordre n'est
   envoyé. Ne pas interrompre ce processus sans mandat explicite.
 - TEST 2024+ n'a pas été consulté. Le paper live n'a pas été modifié.
-- Au 2026-11-27 12:48 CET, le processus détaché tourne sous le PID 1013337
-  (shell superviseur 1013334); logs
+- Au 2026-11-27 17:21 CET, les processus d'entraînement sont terminés. Logs
   `reports/final_run/ppo_final_72h_{btc,doge}_20261127_1145.log`, journal
-  `reports/final_run/progress_eval.jsonl` et `.md`. Ne pas interrompre; vérifier
-  le statut final vers 19h.
+  `reports/final_run/progress_eval.jsonl` et `.md`. Les journaux confirment
+  `training_complete=true` et `checkpoint_reload_and_predict=true`.
 
 ### Résumé des modèles S1 scellés
 
@@ -51,25 +50,39 @@ le bloc temporel TRAIN final. Les OOF sont forward-only et purgés/embargo 72h.
 Les périodes initiales non prédictibles restent manquantes et l'environnement
 ne tire des épisodes que parmi les décisions effectivement scorées.
 
-### État du run PPO 500k au palier 375k
+### Résultat vérifié des runs PPO 500k (2026-11-27)
 
-Critic EV `−0.5489`. À 0,5 % RT, PPO fait −40.36 % en VAL 2022 (83 trades)
-et +1.08 % en 2023 (un trade); à 0,2 % RT, −40.66 % en 2022 (112 trades) et
-+1.35 % en 2023 (un trade). La baseline asymétrique fait −41.37 %/−41.03 %
-à 0,5 % et −40.66 %/−13.34 % à 0,2 %. HOLD reste à 0 %.
+Les runs terminés ont chacun 20 évaluations (25k à 500k). L'activité finale
+atteint au moins 15 trades/an à chaque scénario de frais. Cela ne signifie pas
+rentabilité. Les deux actifs déclenchent un kill-switch en VAL 2022 et
+présentent des pertes proches de −40 %; la politique n'est pas promue.
 
-Actions PPO en 2023 à chaque frais: WAIT 8 753, ENTER 1, HOLD 3, EXIT 1 sur
-8 758 décisions; unique clôture EXIT_PPO. Échantillon insuffisant; seuil
-15 trades/an FAIL. Le meilleur checkpoint satisfaisant ce gate demeure
-`checkpoint_200000.zip`, mais ses rendements sont négatifs; aucune promotion.
+| Actif | Critic EV à 500k | Checkpoint retenu | Score de sélection | 2022 / 2023 à 0,5 % RT (trades) | 2022 / 2023 à 0,2 % RT (trades) |
+|---|---:|---|---:|---|---|
+| BTC | 0.8166 | 400k | −19.3896 | −41.49 % (133, kill) / −1.82 % (32) | −40.05 % (196, kill) / +6.12 % (15) |
+| DOGE | −0.3432 | 125k | −12.3556 | −40.09 % (101, kill) / +1.52 % (16) | −40.92 % (172, kill) / +2.70 % (20) |
+
+Les rapports détaillés des checkpoints sélectionnés (`best_val_report.json`)
+indiquent:
+
+- BTC 400k: 2022 −40.26 % à 0,5 % et −15.86 % à 0,2 %; 2023 −9.77 % et
+  +1.26 %. SHA-256 modèle `069c5fbc2a77402741183ce8ec8ecedab26a12c38dcfee58767b817ebd7a7ee8`;
+  VecNormalize `788b4d2fa92c7bf730e115fd13f153bf8928424df781a121343cdb271a692837`.
+- DOGE 125k: 2022 −40.35 % à 0,5 % et −40.52 % à 0,2 %; 2023 +7.90 % et
+  +23.57 %. SHA-256 modèle `ae7b8df20c57545ec3be08d987c3b3dbc3c685bf88924827b981edafa3899723`;
+  VecNormalize `f7c6341c89c173297f8e2420b471f585fa0506a7785e4d02341f849940b26f77`.
+
+La sensibilité aux frais et les drawdowns/kill-switch en 2022 interdisent
+d'interpréter les résultats positifs isolés en 2023 comme preuve d'un edge
+robuste. Le critère de promotion paper échoue pour BTC et DOGE. TEST reste
+fermé; aucun ordre réel n'a été activé.
 
 La surveillance enregistre les métriques et actions agrégées toutes les 25k.
 Le callback du run n'a pas persisté les probabilités/actions brutes de chaque
 transition d'entraînement: une trace « chaque seconde / chaque action » ne peut
-pas être reconstruite rétroactivement. le processus reste actif, sans ordre réel
-et sans accès TEST. À partir de la cadence observée (médiane 2.67 min/25k,
-moyenne récente 2.52 min/25k), estimation au palier 375k: BTC vers 13:38 CET
-et les deux runs terminés vers 14:29 CET, sous réserve de la durée des évaluations.
+pas être reconstruite rétroactivement. Les logs agrégés permettent de vérifier
+les paliers, distributions d'actions et sorties au pas de 25k, mais pas de
+reconstituer les intentions exactes à chaque transition.
 
 ## Contrats et conventions à ne pas confondre
 

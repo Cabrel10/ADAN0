@@ -2,9 +2,11 @@
 
 > **Mémoire permanente :** lire d'abord [`docs/ADAN0_MASTER_KNOWLEDGE.md`](docs/ADAN0_MASTER_KNOWLEDGE.md)
 > pour les contrats, résultats vérifiés, limites et portes avant entraînement.
-> État courant du 2026-11-27 12:48 CET : les S1 72h BTC/DOGE sont entraînés,
-> scellés et branchés à `Clock1h72hEnv`; les deux smoke 10k passent. Le run
-> final 500k BTC est détaché et actif; DOGE s'exécutera ensuite. Le checkpoint
+> État courant du 2026-11-27 17:21 CET : les S1 72h BTC/DOGE sont entraînés,
+> scellés et branchés à `Clock1h72hEnv`; les deux smoke 10k passent. Les runs
+> PPO BTC et DOGE ont terminé 500k chacun, avec rechargement réussi et 20
+> évaluations VAL par actif. Les critères économiques échouent; aucun modèle
+> n'est promu. Le checkpoint
 > PPO v2 historique n'est pas promu. Le paper BTC du PID 310649 reste un
 > processus distinct, sans ordre réel. Les notes de sessions ci-dessous sont
 > historiques sauf mention explicite de leur statut courant.
@@ -32,27 +34,41 @@
 - Vérifié sans modification que le PID 310649 est un paper BTC autonome sans
   ordres réels; SQLite contenait 153 candles et zéro trade au contrôle.
 
-**Run final en cours (ne pas interrompre)**
+**Run final terminé — bilan**
 
-- Processus shell détaché lancé séquentiellement BTC puis DOGE; logs :
+- Runs détachés BTC puis DOGE terminés; aucun processus d'entraînement actif.
+  Logs :
   `reports/final_run/ppo_final_72h_{btc,doge}_20261127_1145.log`.
   Progression/evals : `reports/final_run/progress_eval.{jsonl,md}`.
-- Dernier checkpoint BTC évalué: 375k, critic EV `−0.5489`. En 2022,
-  rendement `−40.36 %` à 0,5 % RT (83 trades) et `−40.66 %` à 0,2 %
-  (112 trades). En 2023, un trade seulement: `+1.08 %` et `+1.35 %`.
-  Action 2023 à chaque frais: WAIT 8 753/8 758, ENTER 1, HOLD 3, EXIT 1;
-  sortie EXIT_PPO. Alerte sous 10 trades; seuil de sélection 15 trades/an
-  FAIL. Le meilleur checkpoint qui passe l'activité reste
-  `checkpoint_200000.zip`, mais ses rendements sont négatifs; aucune promotion.
+- BTC: 500k, critic EV `0.8166`, rechargement/prédiction PASS, activité
+  15 trades/an PASS. Au checkpoint final: à 0,5 % RT, 2022 `−41.49 %`
+  (133 trades, kill-switch), 2023 `−1.82 %` (32 trades); à 0,2 %, 2022
+  `−40.05 %` (196 trades, kill-switch), 2023 `+6.12 %` (15 trades).
+  Checkpoint retenu par le sélecteur: 400k, score `−19.3896`; son rapport
+  détaillé `best_val_report.json` affiche 2022 `−40.26 %` / `−15.86 %`
+  et 2023 `−9.77 %` / `+1.26 %` aux frais 0,5 % / 0,2 %.
+- DOGE: 500k, critic EV `−0.3432`, rechargement/prédiction PASS, activité
+  15 trades/an PASS. Au checkpoint final: à 0,5 % RT, 2022 `−40.09 %`
+  (101 trades, kill-switch), 2023 `+1.52 %` (16 trades); à 0,2 %, 2022
+  `−40.92 %` (172 trades, kill-switch), 2023 `+2.70 %` (20 trades).
+  Checkpoint retenu par le sélecteur: 125k, score `−12.3556`; son rapport
+  détaillé affiche 2022 `−40.35 %` / `−40.52 %` et 2023 `+7.90 %` /
+  `+23.57 %` aux frais 0,5 % / 0,2 %.
+- **Verdict : activité PASS aux checkpoints finaux, économie FAIL pour les deux
+  actifs.** Les pertes 2022 avec kill-switch et la sensibilité aux frais
+  excluent toute promotion paper. TEST est resté fermé; aucun ordre réel.
+- Les fichiers `progress_eval.jsonl` montrent 20 évaluations distinctes
+  (25k à 500k) par actif. Chaque run confirme `checkpoint_reload_and_predict`;
+  hashes et métriques des checkpoints retenus sont consignés dans le document
+  maître. Les actions/probabilités brutes de chaque transition d'entraînement
+  n'ont pas été persistées; aucune trace par-step rétroactive n'est possible.
 - Instrumentation: chaque évaluation VAL 25k journalise actions et sorties
   agrégées. Le callback du run ne persiste pas les probabilités/actions brutes
   de chaque transition d'entraînement; cette trace par-step n'est pas
   reconstructible après coup sans relancer un run instrumenté.
-- **Suite** : laisser finir les 500k BTC puis DOGE; cadence observée ≈2.52 min
-  par 25k, ETA estimée BTC 13:38 CET et runs complets vers 14:29 CET; revenir
-  vers 19h pour
-  lire dernier palier et rapports finaux. TEST reste fermé; ne pas basculer le
-  paper avant décision sur les deux années.
+- **Suite** : conserver les checkpoints et rapports comme expérience non promue.
+  Aucun entraînement ou bascule paper additionnels sans nouveau mandat; garder
+  TEST fermé.
 
 ---
 
