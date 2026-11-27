@@ -1,5 +1,59 @@
 # ADAN0 — Development & Operational Guide
 
+> **Mémoire permanente :** lire d'abord [`docs/ADAN0_MASTER_KNOWLEDGE.md`](docs/ADAN0_MASTER_KNOWLEDGE.md)
+> pour les contrats, résultats vérifiés, limites et portes avant entraînement.
+> État courant du 2026-11-27 12:48 CET : les S1 72h BTC/DOGE sont entraînés,
+> scellés et branchés à `Clock1h72hEnv`; les deux smoke 10k passent. Le run
+> final 500k BTC est détaché et actif; DOGE s'exécutera ensuite. Le checkpoint
+> PPO v2 historique n'est pas promu. Le paper BTC du PID 310649 reste un
+> processus distinct, sans ordre réel. Les notes de sessions ci-dessous sont
+> historiques sauf mention explicite de leur statut courant.
+
+## Reprise 2026-11-27 — mémoire et portes de la Phase finale
+
+**Réalisé**
+
+- Lu le postmortem `reports/adan_event_research/ppo_1h_72h_v2_postmortem.md`
+  et `.json`, la fiche/rapport de S1 s2718, `Clock1h72hEnv`, son runner et les
+  tests dédiés.
+- Consigné les résultats du PPO v2, les contrats et limites de réutilisation
+  dans `docs/ADAN0_MASTER_KNOWLEDGE.md`; ajouté ce renvoi au présent fichier.
+- Créé `scripts/training/train_system_one_72h.py`, son labeler causal
+  72h/BE, les scores forward-only OOF et l'inférence VAL pour BTC et DOGE.
+  Fiches/hashes : `models/system_one_72h_final/{btc,doge}/FICHE_S1.md`.
+- Branché les quatre sorties S1 dans l'observation horaire et l'évaluation VAL
+  fraîche-processus. Tests ciblés : 16/16 PASS.
+- Smoke PPO 10k BTC: check/reload PASS, critic EV `0.6555`, entrées VAL
+  2022/2023 `34/4`. DOGE: check/reload PASS, critic EV `0.2245`, entrées
+  `37/5`. Ces faibles nombres 2023 sont signalés, pas une preuve d'edge.
+- Vérifié que la perturbation isolée des observations ne prouve aucune
+  variable exacte responsable du sous-trading 2023. Conclusion: policy presque
+  entièrement `WAIT`, interactions possibles, cause non isolée.
+- Vérifié sans modification que le PID 310649 est un paper BTC autonome sans
+  ordres réels; SQLite contenait 153 candles et zéro trade au contrôle.
+
+**Run final en cours (ne pas interrompre)**
+
+- Processus shell détaché lancé séquentiellement BTC puis DOGE; logs :
+  `reports/final_run/ppo_final_72h_{btc,doge}_20261127_1145.log`.
+  Progression/evals : `reports/final_run/progress_eval.{jsonl,md}`.
+- Dernier checkpoint BTC évalué: 375k, critic EV `−0.5489`. En 2022,
+  rendement `−40.36 %` à 0,5 % RT (83 trades) et `−40.66 %` à 0,2 %
+  (112 trades). En 2023, un trade seulement: `+1.08 %` et `+1.35 %`.
+  Action 2023 à chaque frais: WAIT 8 753/8 758, ENTER 1, HOLD 3, EXIT 1;
+  sortie EXIT_PPO. Alerte sous 10 trades; seuil de sélection 15 trades/an
+  FAIL. Le meilleur checkpoint qui passe l'activité reste
+  `checkpoint_200000.zip`, mais ses rendements sont négatifs; aucune promotion.
+- Instrumentation: chaque évaluation VAL 25k journalise actions et sorties
+  agrégées. Le callback du run ne persiste pas les probabilités/actions brutes
+  de chaque transition d'entraînement; cette trace par-step n'est pas
+  reconstructible après coup sans relancer un run instrumenté.
+- **Suite** : laisser finir les 500k BTC puis DOGE; cadence observée ≈2.52 min
+  par 25k, ETA estimée BTC 13:38 CET et runs complets vers 14:29 CET; revenir
+  vers 19h pour
+  lire dernier palier et rapports finaux. TEST reste fermé; ne pas basculer le
+  paper avant décision sur les deux années.
+
 ---
 
 ## Session 2026-11-10 (~16:04 UTC / 17:04 Douala) — mandat PPO 500k + branchement System One
@@ -3057,3 +3111,372 @@ Correctif (le contrat économique n'est pas modifié) :
   résumé (`kills`), pour que C10 sache combien de vies la règle a consommées.
 
 Tests : `tests/test_sweep_v3_window.py` **7/7 PASS**.
+
+<!-- sweep-v3-chunk-0 -->
+### Sweep v3 — CHUNK_DONE 0/5
+
+Couverture : 49901/49901 (100.0000%), 49901 timestamps uniques, 7 revisites, 0 trous 5m ; 2022-01-01T08:10:00+00:00 → 2022-06-23T14:30:00+00:00.
+
+| règle | plans vus | admissibles | demandes ENTER | ouvertures | clôtures | WR | P(TP avant SL) | EV nette/trade ($) | frais ($) | DD max |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| R0_all_admissible | 1127 | 196 | 256 | 256 | 253 | 0.316 | — | -0.119001 | 7.598992 | 86.5089% |
+| R1_ptp_q4 | 1127 | 77 | 107 | 107 | 106 | 0.330 | — | -0.108530 | 3.502901 | 51.8582% |
+| R2_ptp_p90 | 1127 | 44 | 47 | 47 | 47 | 0.340 | — | -0.091134 | 1.653062 | 30.6306% |
+| R3_nrp_q75 | 1127 | 101 | 105 | 105 | 104 | 0.260 | — | -0.160521 | 2.931994 | 65.6190% |
+| R4_ptp_q4_mae_ok | 1127 | 55 | 65 | 65 | 65 | 0.354 | — | -0.083816 | 2.128020 | 32.2097% |
+| R5_pwin_q75 | 1127 | 90 | 99 | 99 | 99 | 0.293 | — | -0.123855 | 2.933352 | 52.9345% |
+
+Verdict global : **EN ATTENTE** — exigence 5/5 non atteinte.
+
+<!-- sweep-v3-chunk-1 -->
+### Sweep v3 — CHUNK_DONE 1/5
+
+Couverture : 49949/49949 (100.0000%), 49949 timestamps uniques, 1 revisites, 0 trous 5m ; 2022-06-23T18:50:00+00:00 → 2022-12-14T05:10:00+00:00.
+
+| règle | plans vus | admissibles | demandes ENTER | ouvertures | clôtures | WR | P(TP avant SL) | EV nette/trade ($) | frais ($) | DD max |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| R0_all_admissible | 913 | 149 | 168 | 168 | 167 | 0.365 | — | -0.064957 | 5.229681 | 54.2839% |
+| R1_ptp_q4 | 913 | 49 | 51 | 51 | 51 | 0.412 | — | -0.012711 | 1.919116 | 21.6209% |
+| R2_ptp_p90 | 913 | 24 | 25 | 25 | 25 | 0.400 | — | -0.070162 | 0.919688 | 16.1851% |
+| R3_nrp_q75 | 913 | 72 | 75 | 75 | 75 | 0.387 | — | -0.062654 | 2.339608 | 31.5997% |
+| R4_ptp_q4_mae_ok | 913 | 29 | 30 | 30 | 30 | 0.267 | — | -0.119450 | 1.007484 | 23.7049% |
+| R5_pwin_q75 | 913 | 63 | 67 | 67 | 67 | 0.358 | — | -0.052690 | 2.277726 | 27.1921% |
+
+Verdict global : **EN ATTENTE** — exigence 5/5 non atteinte.
+
+<!-- sweep-v3-chunk-2 -->
+### Sweep v3 — CHUNK_DONE 2/5
+
+Couverture : 49949/49949 (100.0000%), 49949 timestamps uniques, 0 revisites, 16 trous 5m ; 2022-12-14T09:30:00+00:00 → 2023-06-05T21:10:00+00:00.
+
+| règle | plans vus | admissibles | demandes ENTER | ouvertures | clôtures | WR | P(TP avant SL) | EV nette/trade ($) | frais ($) | DD max |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| R0_all_admissible | 562 | 106 | 120 | 120 | 120 | 0.400 | — | -0.036009 | 4.216911 | 28.1847% |
+| R1_ptp_q4 | 562 | 26 | 29 | 29 | 29 | 0.483 | — | 0.059059 | 1.130081 | 11.6535% |
+| R2_ptp_p90 | 562 | 14 | 17 | 17 | 17 | 0.529 | — | 0.108872 | 0.676402 | 11.1400% |
+| R3_nrp_q75 | 562 | 39 | 42 | 42 | 42 | 0.452 | — | 0.001831 | 1.557609 | 20.2989% |
+| R4_ptp_q4_mae_ok | 562 | 18 | 21 | 21 | 21 | 0.524 | — | 0.119585 | 0.838530 | 11.1401% |
+| R5_pwin_q75 | 562 | 28 | 33 | 33 | 33 | 0.485 | — | 0.058343 | 1.362001 | 10.5475% |
+
+Verdict global : **EN ATTENTE** — exigence 5/5 non atteinte.
+
+<!-- sweep-v3-chunk-3 -->
+### Sweep v3 — CHUNK_DONE 3/5
+
+Couverture : 49949/49949 (100.0000%), 49949 timestamps uniques, 0 revisites, 0 trous 5m ; 2023-06-06T01:30:00+00:00 → 2023-11-26T11:50:00+00:00.
+
+| règle | plans vus | admissibles | demandes ENTER | ouvertures | clôtures | WR | P(TP avant SL) | EV nette/trade ($) | frais ($) | DD max |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| R0_all_admissible | 287 | 73 | 80 | 80 | 80 | 0.450 | — | 0.002707 | 2.958959 | 25.8758% |
+| R1_ptp_q4 | 287 | 4 | 5 | 5 | 5 | 0.800 | — | 0.226361 | 0.194451 | 5.1204% |
+| R2_ptp_p90 | 287 | 1 | 1 | 1 | 1 | 1.000 | — | 0.846855 | 0.038745 | 0.6984% |
+| R3_nrp_q75 | 287 | 23 | 25 | 25 | 25 | 0.440 | — | -0.001563 | 0.904417 | 12.9569% |
+| R4_ptp_q4_mae_ok | 287 | 2 | 3 | 3 | 3 | 0.667 | — | -0.067565 | 0.108959 | 3.6558% |
+| R5_pwin_q75 | 287 | 8 | 9 | 9 | 9 | 0.556 | — | 0.105908 | 0.346159 | 7.4736% |
+
+Verdict global : **EN ATTENTE** — exigence 5/5 non atteinte.
+
+<!-- sweep-v3-chunk-4 -->
+### Sweep v3 — CHUNK_DONE 4/5
+
+Couverture : 10173/10173 (100.0000%), 10173 timestamps uniques, 0 revisites, 0 trous 5m ; 2023-11-26T16:10:00+00:00 → 2023-12-31T23:50:00+00:00.
+
+| règle | plans vus | admissibles | demandes ENTER | ouvertures | clôtures | WR | P(TP avant SL) | EV nette/trade ($) | frais ($) | DD max |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| R0_all_admissible | 109 | 21 | 21 | 21 | 21 | 0.476 | — | 0.036069 | 0.814614 | 8.0745% |
+| R1_ptp_q4 | 109 | 1 | 1 | 1 | 1 | 0.000 | — | -0.534128 | 0.035977 | 2.6598% |
+| R2_ptp_p90 | 109 | 1 | 1 | 1 | 1 | 0.000 | — | -0.534128 | 0.035977 | 2.6598% |
+| R3_nrp_q75 | 109 | 7 | 7 | 7 | 7 | 0.286 | — | -0.022425 | 0.261523 | 6.9661% |
+| R4_ptp_q4_mae_ok | 109 | 1 | 1 | 1 | 1 | 0.000 | — | -0.534128 | 0.035977 | 2.6598% |
+| R5_pwin_q75 | 109 | 2 | 2 | 2 | 2 | 0.000 | — | -0.527169 | 0.071018 | 5.1960% |
+
+Les cinq chunks sont terminés ; la couverture ne certifie pas la chronologie.
+Voir la réévaluation du 26 novembre : C9/C10 restent non certifiés faute de
+journal par timestamp et en présence de revisites après kill.
+
+---
+
+## Session 2026-11-26 — Audit d'entrée VAL et contrôle post-kill
+
+### Réalisé et vérifié
+
+- Corrigé `scripts/validation/event_trigger_audit.py` : jointure des features
+  marché sur les positions de décision, calibration isotone qui préserve les
+  prédictions OOF manquantes, séparation 2022/2023 et sortie au prochain open.
+- Corrigé le test walk-forward : 8 000 observations produisent quatre plis
+  OOF attendus après purge/embargo. `tests/test_event_trigger_audit.py` :
+  **17/17 PASS**.
+- Exécution VAL complète du runner logistique (`--skip-gbdt`), TRAIN 2017–2021,
+  VAL 2022–2023, TEST scellé. Rapport et empreintes d'entrée :
+  `reports/adan_event_research/event_trigger_audit.{md,json}` et
+  `reports/adan_event_research/manifest.json`.
+- Résultat principal : les candidats naïfs E0 atteignent une clôture +1,5 %
+  dans 65,35 % des cas en 2022 et 61,00 % en 2023 ; après restriction à une
+  position, 68,29 % et 61,18 %. EV nette moyenne sous le contrat de frais
+  0,5 % RT : −0,585 % par trade exécutable 2022, −0,274 % en 2023.
+  La sélection M2 ne retient **aucun** événement VAL (EV prédite moyenne
+  −0,00537 après coûts) ; il n'existe donc pas de contrôle aléatoire même-N
+  interprétable. Zéro configuration passe BH (5 %). Résultat diagnostique,
+  pas une preuve de rentabilité ni une évaluation complète avec GBDT.
+- Le sweep historique a couvert 5/5 fenêtres, mais son agrégat comporte
+  **8 revisites** (7 dans chunk 0, 1 dans chunk 1). Inspection du code du
+  worktree actif : le kill retourne `terminated=True` avant l'avancement du
+  curseur ; le runner rappelait `step()` sur le même timestamp sans `reset()`.
+  Le journal ancien ne contient pas les occurrences horodatées ni l'identifiant
+  de vie permettant d'en certifier les transitions.
+- Le rapport sweep a été rétrogradé : `reports/adan_v3/sweep_v3_report.md`
+  affiche maintenant **C9 FAIL / C10 NOT CERTIFIED**. Le runner arrête désormais
+  au terminal Gymnasium, exige la confirmation du `economic_reset`, journalise
+  les occurrences par timestamp, les revisites et `portfolio_episode_id`.
+  Il ne reprend pas la fenêtre après kill tant qu'un reset Gymnasium qui
+  préserve explicitement le curseur de marché n'existe pas.
+- Tests sweep + audit : **27/27 PASS** ; scripts modifiés compilés.
+
+### Limites et prochaines portes
+
+1. Concevoir et tester un reset Gymnasium post-kill qui commence une nouvelle
+   vie financière sans rewind du marché ; vérifier timestamps strictement
+   croissants, une décision par barre, `chunk_id` distinct de
+   `portfolio_episode_id`, et equity shadow conservée. Le runner actuel s'arrête
+   au kill : une nouvelle mesure complète n'est pas encore certifiable.
+2. Relancer le sweep avec ce contrat et les traces complètes ; C9 puis C10
+   seulement si toutes les occurrences sont vérifiables.
+3. Compléter l'audit trader avec un contrôle aléatoire même-N si une sélection
+   non vide existe, et publier equity/drawdown d'un portefeuille exécutable
+   selon le sizing déjà défini. Le champ historique `capital_end` était une
+   somme de PnL sur notionnel fixe, pas une equity simulée ; le rapport n'a
+   pas encore de drawdown/equity cumulée réaliste. Le champ est renommé
+   `pnl_total_fixed_notional_usd` pour ne pas le confondre avec du capital.
+4. Répéter l'évaluation dans l'environnement Python 3.12 supporté, puis avec
+   GBDT si la ressource le permet. L'hôte courant est Python 3.14 sans
+   `pandas_ta`; le run a contourné l'import global du package pour utiliser
+   uniquement l'implémentation canonique d'ATR, sans modifier les données.
+
+**Aucun PPO, TEST, changement de sizing, paper trading ou lancement officiel
+n'a été effectué. ADAN n'est pas prêt au lancement : C9/C10 ne sont pas
+certifiés et la sélection VAL est vide.**
+
+## Session 2026-11-26 — mesure du trade +1,5 % / 48 h
+
+### Réalisé et vérifié
+
+- Créé `scripts/validation/entry_target_15pct_48h.py`, labeler autonome et
+  lecture seule : signal à `close[t]`, entrée à `open[t+1]`, premier close
+  au-dessus de +1,5 % sur 576 bougies, contact High distinct, MAE avant cible,
+  MFE, endpoint 48 h et sortie au prochain open après confirmation (ou après
+  l'horizon si la cible n'est pas atteinte). Aucun stop n'a été ajouté.
+- `NAIVE` reprend les **2 996 timestamps E0 du plan** et non toutes les bougies
+  5m. Les résultats clos-cible reproduisent exactement l'audit existant :
+  2022 **65,35 %** (2 055 signaux), 2023 **61,00 %** (941). Les 16 valeurs
+  d'indicateurs ne sont pas utilisées.
+- Le parquet contient un gap VAL; les **576 fenêtres 5m** qui le traversent
+  sont censurées et ne deviennent pas des échecs. Aucun des timestamps E0 ne
+  traverse ce gap.
+- La sélection reprend les scores S1 sauvegardés, vérifiés contre les 2 996
+  décisions, avec le seuil `ptp_q4=0.631989` gelé TRAIN. Elle contient 354
+  signaux. Le contrôle aléatoire utilise le même nombre dans chaque mois,
+  200 répétitions, seed 1729.
+- Sorties générées : `reports/adan_event_research/entry_target_15pct_48h.json`,
+  `.md`, `entry_target_15pct_48h_monthly.png` et
+  `entry_target_15pct_48h_path_example.png`. Le rapport compare NAIVE,
+  SELECTED, RANDOM_CONTROL, CUSUM down, cassures structurelles 1h/4h et régime
+  négatif 7j, avec résultats annuels et mensuels.
+- Résultat diagnostique : la sélection S1 a un taux de clôture cible de
+  **73,73 %** et une EV nette de **−0,350 %** (0,5 % RT); le contrôle même-N
+  donne **68,85 %** en moyenne (IC95 % 64,41–72,60 %) et **−0,527 %** d'EV.
+  La sélection est meilleure sur ces mesures VAL, mais son EV reste négative
+  après frais. En simulation à une position, son EV est **−0,288 %**. Ces
+  années VAL restent des données de développement, non une validation
+  indépendante.
+- Frais RT de 0,5 % et 0,2 %, plus 2 bps de slippage par fill. Le drawdown
+  publié est celui d'un index diagnostique à notionnel fixe de 100 $, pas
+  l'equity réelle du compte ADAN ni une modification de son sizing.
+- `tests/test_entry_target_15pct_48h.py` : **2/2 PASS**; script compilé et
+  exécution complète des rapports réussie.
+
+### À réaliser / limites
+
+- Examiner les tableaux et graphiques avant toute conclusion sur une règle
+  d'entrée; ne pas présenter la sélection VAL comme une validation finale.
+- Si un drawdown de compte est requis, le calculer uniquement avec le sizing
+  ADAN déjà défini et ses règles de capital, plutôt qu'avec l'index fixe de
+  référence.
+- Aucun entraînement, PPO, pré-vol, sweep_v3, changement de sizing ou accès au
+  TEST n'a été effectué pour cette mesure.
+
+## Probe swing macro (BTC 5m, VAL 2022–2023)
+
+- Script : `scripts/validation/swing_macro_probe.py`; tests : `tests/test_swing_macro_probe.py`.
+- Comparaison exploratoire de quatre régimes macro, deux déclencheurs et trois géométries, en simulation chronologique avec une seule position, frais RT 0,5 %/0,2 %, slippage, priorité au stop et censure des gaps/fin d'année.
+- Les données analysées s'arrêtent au **2023-12-31 23:55**; aucun résultat TEST n'est inclus. Les rapports sont `reports/adan_event_research/swing_macro_probe.{json,md}`.
+- Pas de configuration dont l'EV nette à 0,5 % RT soit positive avec un échantillon convaincant sur 2022 et 2023. Le seul couple positif les deux années est `R_CROSS_1D × G3_TRAIL3_14D × BREAKOUT_4H` : EV **+0,141 % sur 2 trades en 2022** et **+0,958 % sur 23 trades en 2023**. Le résultat 2022 est trop petit pour constituer une preuve de rentabilité; les nombreuses EV positives de 2023 ne démontrent pas la robustesse au marché baissier.
+- Conclusion : conserver ce couple comme piste à examiner, pas comme stratégie validée. Aucun PPO, entraînement, sweep_v3, changement de sizing ou accès au TEST n'a été effectué.
+- Vérification : **5/5 tests PASS**, script compilé et matrice des 48 configurations contrôlée.
+
+## Validation swing G2/G3 sur TRAIN 2018–2021
+
+- Ajout de `scripts/validation/swing_macro_train_2018_2021.py` et de tests ciblés. Le scan Parquet a été filtré jusqu'au **2021-12-31 23:55** (454 217 lignes, warm-up depuis septembre 2017); aucune barre 2022+ n'a été chargée.
+- Simulation annuelle complète de **64 cellules** : G2/G3 × quatre régimes macro × deux déclencheurs, une position simultanée, mêmes frais/slippage et même traitement causal des bougies/gaps que le probe précédent. Rapports : `reports/adan_event_research/swing_macro_train_2018_2021.{json,md}`.
+- Constat principal : toutes les cellules sont négatives à 0,5 % RT en 2018. En 2019, certaines combinaisons BREAKOUT sont positives; 2020 est mixte; toutes les cellules sont négatives en 2021. Aucun filtre ne démontre une protection robuste des années baissières tout en restant profitable sur les autres années.
+- Classifieur G2 PERIODIC, label TARGET avant STOP (timeouts séparés), features causales au signal et CV chronologique purgée avec embargo 10 jours : AUC M2 **0,495 (2019)**, **0,550 (2020)**, **0,578 (2021)** contre baseline géométrie seule M0=0,5. Le fold 2018 n'est pas évaluable en walk-forward faute d'entraînement antérieur. Signal prédictif faible/inconstant, pas une justification pour lancer PPO.
+- Vérification : **9/9 tests ciblés PASS**, script compilé, JSON valide, matrice 64-cellules complète, cutoff et embargo vérifiés. Aucun PPO, sweep_v3, changement de sizing ou accès aux données post-2021.
+
+## Session 2026-11-26 — BTC seul, horloge 1h et barrières 5m sous 72h
+
+### Réalisé et vérifié
+
+- Le périmètre de cette phase était BTCUSDT seul; DOGE était reporté à cette date.
+  Il est repris dans la section de session suivante. Le parquet PPO TRAIN est
+  limité à 2018–2021. TEST (2024+) n'est pas chargé.
+- Baseline TRAIN exécutée : EV nette négative chaque année, à 0,5 % RT comme à
+  0,2 % RT. Résultats détaillés dans
+  `reports/adan_event_research/72h_asym_baseline_btc.{json,md}`.
+- Environnement opt-in `ADAN_CLOCK_1H_72H=1` créé :
+  `src/adan_trading_bot/environment/clock_1h_72h_env.py`; décisions horaires,
+  barrières vérifiées sur les bougies 5m, TP=2R, BE, plafond 72h et reward
+  égal à la variation exacte d'equity réalisée. La validation d'observation et
+  les masques WAIT/ENTER/HOLD/EXIT sont couverts par des tests.
+- Smoke PPO réussi : `check_env` PASS, 10 240 pas effectifs, 1 540 entrées,
+  explained variance du critic **0,717**, rechargement du modèle et prédiction
+  réussis. Rapport :
+  `models/ppo_1h_72h_v1/smoke_10k/smoke_report.json`.
+- Le runner d'évaluation VAL
+  `scripts/evaluation/eval_ppo_1h_72h.py` compare PPO, politique baseline
+  always-enter et HOLD avec la même exécution/sizing. Il borne le scan à
+  2022–2023, gère les gaps en préservant l'equity entre segments et rapporte le
+  kill-switch. Sa traversal VAL et les resets ont été exercés sans modèle.
+- Contrôle préliminaire de la baseline sur VAL (sans données 2024+) :
+  2022, 654 trades, EV **−0,656 %** à 0,5 % RT et **−0,357 %** à 0,2 %;
+  2023, 352 trades, EV **−0,313 %** et **−0,013 %**. Dans l'environnement
+  sized, le kill-switch de −40 % a arrêté la baseline avant la fin de chaque
+  année. Ce résultat n'est pas celui du PPO.
+- PPO final entraîné sur **200 704 transitions** (200 000 demandées), seed
+  1729, explained variance **0,4212**, 5 940 entrées, aucune action masquée;
+  `check_env` et reload/prédiction PASS. Rapport :
+  `models/ppo_1h_72h_v1/training_report.json`. SHA-256 du modèle :
+  `a0340932efeff1cd4e4ffac903f03b6f3c1f6af760f593558b5cfb7e7af08044`;
+  normalizer : `282c132e4372a8e3bf59d797a3507972ff1057be7979bab8b6c614da1a519b07`.
+- Évaluation déterministe finale, processus neuf, VAL coupé au
+  **2023-12-31 23:55**; aucun TEST chargé. Rapport :
+  `reports/adan_event_research/ppo_1h_72h_val.json`. Rendements sized :
+  2022 PPO **−28,06 %** (77 entrées), baseline **−41,37 %** (kill-switch),
+  HOLD **0 %**; 2023 PPO **−0,16 %** (3 entrées), baseline **−41,03 %**
+  (kill-switch), HOLD **0 %**. Le PPO bat la baseline mais perd contre HOLD
+  les deux années : **il n'est pas promu au paper**. Les deux stratégies
+  tradées sont non rentables sous ce protocole; le PPO reste expérimental.
+- Paper BTC lancé en lecture seule : PID **310649**, DB
+  `reports/paper_live/paper_72h.db`, configuration enregistrée
+  `orders_enabled=false`; connexion au flux public BTCUSDT 5m confirmée.
+  Premier candle clôturé reçu et enregistré dans SQLite; le warm-up ATR live
+  de 14 heures est en cours, sans entrée encore.
+- Tests ciblés baseline/environnement/paper : **10/10 PASS**; scripts modifiés
+  compilés.
+
+### En cours / à réaliser
+
+1. Laisser tourner le paper BTC en lecture seule, surveiller la progression des
+   bougies dans SQLite et le warm-up ATR (14 heures). Il n'y a pas de bascule
+   PPO tant qu'il ne bat pas aussi HOLD.
+2. Aucun résultat ne démontre une stratégie profitable. Ne pas engager d'ordres
+   réels ni ouvrir les données TEST. La suite DOGE locale est consignée dans la
+   section suivante et ne télécharge rien.
+
+## Session 2026-11-26 — détail BTC et reprise DOGE locale
+
+### BTC — métriques détaillées et paper identifié
+
+- Baseline TRAIN à notionnel fixe : `reports/adan_event_research/72h_asym_baseline_btc.json`
+  inclut maintenant trades, exposition 5m, win/gain/perte, EV net aux deux frais,
+  rendement composé diagnostique, Max DD réalisé et motifs de sortie.
+- Évaluation BTC VAL aux frais RT 0,5 % et 0,2 %, avec actions, exposition,
+  EV/trade, win/gains/pertes, rendement wallet, Max DD réalisé et sorties :
+  `reports/adan_event_research/ppo_1h_72h_val.{json,md}`. À 0,2 %, PPO fait
+  +6,62 % en 2022 (26 clôtures) et +0,65 % en 2023 (3 clôtures); à 0,5 %, il
+  fait −28,06 % (77 clôtures) et −0,16 % (3 clôtures). Les scénarios sont
+  rejoués avec les frais correspondants; ils ne constituent pas une promesse de
+  rendement. HOLD reste à 0 %.
+- Le paper **PID 310649 n'a pas été modifié** : le code et `meta.configuration`
+  montrent la baseline ATR déterministe, pas PPO. Au relevé lecture seule,
+  SQLite avait 3 candles clôturés, 0 `entry_signal` et 0 trade; ATR live attend
+  14 heures. Le flux public est connecté, `orders_enabled=false`.
+
+### DOGE — baseline et smoke
+
+- Fichier local confirmé : `data/processed/DOGEUSDT_binance/DOGEUSDT_5m_featured.parquet`;
+  scan sans téléchargement, coupé avant le 2022-01-01 pour TRAIN. Sa première
+  barre est le **2019-07-05 12:00** : 2018 n'a aucune couverture, 2019 est
+  partiel; aucune performance DOGE ne doit être attribuée à 2018.
+- Baseline détaillée générée :
+  `reports/adan_event_research/72h_asym_baseline_doge.{json,md}`. EV nette
+  0,5 % / 0,2 % : 2019 partiel **−0,544 % / −0,245 %** (325 trades),
+  2020 **−0,470 % / −0,171 %** (872), 2021 **−0,587 % / −0,289 %** (2 202).
+  Les rendements composés à notionnel fixe tendent vers −100 %; ce n'est pas
+  l'equity micro-capital, mais confirme que la règle baseline n'est pas viable.
+- Smoke PPO DOGE PASS : 10 240 pas, 1 590 entrées, critic explained variance
+  **0,3421**, reload et prédiction réussis. Rapport :
+  `models/ppo_1h_72h_doge_v1/smoke_10k/smoke_report.json`.
+- PPO DOGE TRAIN terminé : **200 704 transitions** (200 000 demandées), seed
+  1729, critic explained variance **0,8603**, 8 365 entrées, aucune action
+  masquée; `check_env` et reload/prédiction PASS. Rapport :
+  `models/ppo_1h_72h_doge_v1/training_report.json`.
+- Évaluation DOGE déterministe finale, processus neuf, VAL coupé au
+  2023-12-31 23:55 : `reports/adan_event_research/ppo_1h_72h_doge_val.{json,md}`.
+  PPO à 0,5 % RT : 2022 **−40,34 %**, 108 clôtures, kill-switch; 2023
+  **+0,29 %**, 3 clôtures. À 0,2 % RT : 2022 **−41,31 %**, 202 clôtures,
+  kill-switch; 2023 **+1,65 %**, 4 clôtures. HOLD = 0 % sur les deux ans.
+  L'EV fixe-notionnel de la baseline DOGE reste négative en 2022/2023 aux deux
+  frais. Échantillon 2023 minuscule; **DOGE n'est pas promu au paper**.
+- SHA-256 modèle PPO DOGE :
+  `12d9fe79ebb9ee3007322ce126d1c59cf713d9fe9298771ab1df37189c20d190`;
+  VecNormalize : `2b24d139885ef1fa3ecc6678c3fdee364a1d945573e9864ec0131fac295b2fc7`.
+
+### Limites / suite
+
+- Le smoke-test de l'évaluateur avec le checkpoint DOGE 10k est seulement un
+  contrôle technique, pas un résultat final ni un modèle à promouvoir.
+- Garder le paper BTC en lecture seule et surveiller son warm-up; ni PPO BTC
+  ni DOGE ne sont validés contre HOLD aux frais contractuels. Aucun ordre réel,
+  aucun téléchargement et aucun accès aux données TEST.
+
+## Audit PPO avant 500k — correction de l'observation H4
+
+- Audit lecture seule des observations BTC/DOGE sur TRAIN 2018–2021, VAL 2022
+  et VAL 2023 : pas de dérive médiane massive des indicateurs de marché en
+  2023. Par exemple, pour BTC les médianes normalisées TRAIN/VAL 2023 restent
+  proches de zéro sur les tendances H1/H4/D1; l'ATR H1 2023 est plus bas
+  (médiane brute 0,548 % contre 0,958 % en TRAIN), mais demeure dans la plage
+  couverte par TRAIN.
+- Le contraste d'actions reste net : BTC VAL 2023 = 8 747 WAIT, 3 ENTER, 6
+  HOLD, 2 EXIT sur 8 758 décisions (99,87 % WAIT). DOGE VAL 2023 = 8 737 WAIT,
+  3 ENTER, 15 HOLD, 3 EXIT (99,76 % WAIT). En 2022, BTC a 77 entrées et DOGE
+  108 à 0,5 % RT.
+- Les EXIT_PPO BTC 2023 vérifiés se produisent tous à la durée minimale de
+  4 heures; DOGE sort à 4–10 heures selon le scénario de frais. Ce n'est pas
+  une violation du masque : le contrat existant autorise EXIT après 4 heures.
+  Ce minimum est conservé plutôt que modifié sans preuve qu'il s'agit d'un bug.
+- Défaut trouvé dans la feature `ret4` : le rendement H4 était calculé après
+  répétition de la dernière clôture H4 sur la série 5m. Il tombait donc à zéro
+  aux décisions horaires intermédiaires. Le calcul utilise maintenant le
+  rendement de la dernière bougie H4 clôturée, propagé causalement jusqu'à la
+  clôture H4 suivante. Un test dédié vérifie cette persistance.
+- Validation après correction : tests environnement **6/6 PASS**; smoke BTC
+  **10 240 pas**, `check_env` PASS, 1 531 entrées, critic explained variance
+  **0,4901**, aucun masque invalide, rechargement/prédiction PASS.
+- Nouvel entraînement BTC **500 000 pas** lancé avec seed 1729 et checkpoints
+  tous les 25 000, dans
+  `models/ppo_1h_72h_v2_featurefix_500k/`. Il repart avec un VecNormalize neuf
+  et n'écrase pas le checkpoint 200k. Terminé à **501 760 transitions**,
+  critic explained variance **0,7166**, 11 573 entrées, aucune action masquée,
+  reload PASS; rapport `training_report.json`.
+- Évaluation déterministe en processus neuf, uniquement VAL jusqu'au
+  2023-12-31 23:55 : `reports/adan_event_research/ppo_1h_72h_v2_featurefix_val.{json,md}`.
+  À 0,5 % RT : 2022 **−40,62 %**, 59 entrées, kill-switch; 2023 **+0,21 %**,
+  une seule clôture. À 0,2 % RT : 2022 **−40,97 %**, 184 entrées, kill-switch;
+  2023 **+0,75 %**, une seule clôture. HOLD reste à 0 %. La correction et les
+  500k n'ont donc pas résolu le sous-trading 2023 ni validé la performance;
+  modèle non promu au paper.
+- SHA-256 modèle : `e427ab486c642e4607d7160bb31aa836ef4d999cda9d422fd62809a2ccf26049`;
+  VecNormalize : `69a53be6ad8f3d723f496c8527810154bc5923aeeb9dfb75baf6fec13ebf88da`.
+  Paper PID 310649 non touché et toujours actif au dernier contrôle; SQLite
+  contient 18 candles, 0 trade et seulement `feed_connected`,
+  `process_started`, `atr_warmup`; `orders_enabled=false`. Aucun TEST chargé.
