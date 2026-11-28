@@ -131,6 +131,16 @@ def main() -> int:
             f"Smoke blocked: S1 table has {s1_dim} dims; 72h mandate requires 6"
         )
     if s1_path.name == "s1_train_s2718.npz" or "s2718" in s1_path.name:
+        out_dir = (REPO / args.out)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        blocked = {
+            "smoke_pass": False,
+            "block_reason": "s2718_48h_576bar_incompatible_with_72h_864bar",
+            "s1_scores_sha256": sha256(s1_path),
+            "training_started": False,
+            "real_500k_started": False,
+        }
+        (out_dir / "smoke_blocked.json").write_text(json.dumps(blocked, indent=2))
         raise SystemExit(
             "Smoke blocked: s2718 is a 48h/576-bar System One artifact "
             "and is semantically incompatible with the 72h/864-bar target"

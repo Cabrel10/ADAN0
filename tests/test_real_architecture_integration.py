@@ -2,6 +2,13 @@ import numpy as np
 import pytest
 import torch
 import gymnasium as gym
+import sys
+import types
+
+try:
+    import pandas_ta  # noqa: F401
+except ModuleNotFoundError:
+    sys.modules["pandas_ta"] = types.ModuleType("pandas_ta")
 
 from adan_trading_bot.agent.feature_extractors import ContextualTemporalFusionExtractor
 from adan_trading_bot.environment.hourly_decision_wrapper import HourlyDecisionWrapper
@@ -99,7 +106,7 @@ def test_contextual_extractor_s1_projection_changes_features_and_gradients():
 
     z1 = extractor(obs1)
     z2 = extractor(obs2)
-    max_delta = float((z2 - z1).abs().max())
+    max_delta = float((z2 - z1).abs().max().detach())
     assert max_delta > 0.0
 
     loss = z2.square().sum()
