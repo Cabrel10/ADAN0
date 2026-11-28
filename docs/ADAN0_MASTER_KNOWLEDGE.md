@@ -1,11 +1,27 @@
 # ADAN0 — mémoire technique maître
 
 **Référence permanente pour les reprises de session.** État consolidé le
-2026-11-27 17:21 CET, à partir du code, des artefacts locaux et des rapports cités.
+2026-11-28 13:40 CET, à partir du code, des artefacts locaux et des rapports cités.
 Les affirmations sont qualifiées comme vérifiées, historiques ou encore à
 valider; les anciens résultats ne valent pas autorisation de trading.
 
 ## État opérationnel courant
+
+- Audit architecture réelle vérifié le 2026-11-28: les runs 500k du 27 novembre
+  ont utilisé PPO MLP avec `Clock1h72hEnv`, pas la chaîne CNN/LSTM/cross-attention/
+  FiLM/System One réelle. Cette constatation n'autorise aucun transfert des
+  résultats économiques vers l'architecture cible.
+- Reconnaissance réelle commencée sans nouvelle branche ni nouveau téléchargement:
+  `ContextualTemporalFusionExtractor` accepte maintenant `use_temporal_lstm`,
+  projette `s1_plan_scores` et fuse ses sorties dans `fusion_in`;
+  `HourlyDecisionWrapper` impose une décision PPO par 12 barres 5m;
+  le worktree `32975a` porte les mêmes corrections opt-in 72h.
+- Le smoke réel est bloqué avant entraînement: `data/s1_scores/s1_train_s2718.npz`
+  contient six dimensions, mais son modèle associé cible 48h/576 barres.
+  Il ne peut pas être renommé ou substitué à une cible 72h/864 barres.
+- Tests locaux: `tests/test_real_architecture_integration.py` passe 3/3
+  (wrapper 12×5m, conservation de reward, perturbation S1 + gradient).
+  Aucun 500k réel n'a été lancé.
 
 - Le checkpoint PPO BTC 1h/72h v2 est conservé dans
   `models/ppo_1h_72h_v2_featurefix_500k/`. Il n'est pas promu: le backtest perd

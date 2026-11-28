@@ -2,11 +2,13 @@
 
 > **Mémoire permanente :** lire d'abord [`docs/ADAN0_MASTER_KNOWLEDGE.md`](docs/ADAN0_MASTER_KNOWLEDGE.md)
 > pour les contrats, résultats vérifiés, limites et portes avant entraînement.
-> État courant du 2026-11-27 17:21 CET : les S1 72h BTC/DOGE sont entraînés,
-> scellés et branchés à `Clock1h72hEnv`; les deux smoke 10k passent. Les runs
-> PPO BTC et DOGE ont terminé 500k chacun, avec rechargement réussi et 20
-> évaluations VAL par actif. Les critères économiques échouent; aucun modèle
-> n'est promu. Le checkpoint
+> État courant du 2026-11-28 13:40 CET : les runs MLP 72h BTC/DOGE du
+> 27 novembre sont des expériences simplifiées terminées à 500k; aucun modèle
+> n'est promu. La reconnection réelle du pipeline a commencé: CNN, LSTM opt-in,
+> projection S1 et wrapper horaire sont implémentés localement. Le smoke réel
+> reste **bloqué** car l'unique table S1 six dimensions disponible,
+> `s1_train_s2718.npz`, décrit une cible 48h/576 barres et non 72h/864 barres.
+> Aucun run 500k réel n'a été lancé. Le checkpoint
 > PPO v2 historique n'est pas promu. Le paper BTC du PID 310649 reste un
 > processus distinct, sans ordre réel. Les notes de sessions ci-dessous sont
 > historiques sauf mention explicite de leur statut courant.
