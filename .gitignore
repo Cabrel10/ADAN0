@@ -55,3 +55,11 @@ web/frontend/tsconfig.tsbuildinfo
 # Local reconciliation archives + frozen model snapshots (not tracked)
 archives/
 v29_frozen/*.zip
+
+# MLflow POC (server reloadable: .venv-mlflow + data/mlflow)
+.venv-mlflow/
+data/mlflow/
+
+# ADAN fleet memory (SQLite, written by scripts/analyze_logs.py)
+adan_metrics.db
+adan_metrics.db-journal

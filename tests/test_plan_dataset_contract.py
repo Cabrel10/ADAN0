@@ -6,17 +6,38 @@ import pandas as pd
 from adan_trading_bot.offline.build_plan_dataset import build
 
 
-def fixture(start='2020-01-01', n=1200):
-    return pd.DataFrame({'open':100.,'high':101.,'low':99.,'close':100.,'volume':1.},
-                         index=pd.date_range(start,periods=n,freq='5min'))
+def fixture(start='2020-01-01', n=1200, seed=7):
+    """Seeded random-walk OHLC. NOT a degenerate constant series: a constant
+    close gives zero slopes and an artificial ATR, which previously forced the
+    fixture to be tuned until the builder accepted it (tautological test).
+    Volatility is chosen so the 1h ATR lands in the admissible SL interval."""
+    rng = np.random.default_rng(seed)
+    returns = rng.normal(0.0, 0.0015, n)
+    close = 100.0 * np.exp(np.cumsum(returns))
+    open_ = np.empty(n); open_[0] = 100.0; open_[1:] = close[:-1]
+    wick = rng.uniform(0.0005, 0.003, n)
+    high = np.maximum(open_, close) * (1.0 + wick)
+    low = np.minimum(open_, close) * (1.0 - wick)
+    idx = pd.date_range(start, periods=n, freq='5min')
+    data = pd.DataFrame({'open':open_,'high':high,'low':low,'close':close,'volume':1.}, index=idx)
+    for name in (
+        'rsi_14','macdh_12_26_9','ema_20_ratio','atr_pct','adx_14','di_delta',
+        'bb_percent_b_20_2','obv_slope','volume_ratio_20',
+        'volatility_ratio_14_50','fib_ratio','price_action','vwap_ratio',
+        'market_structure','bb_width_20_2','log_return',
+    ):
+        data[name] = 0.25
+    return data
 
 
 class DatasetContractTests(unittest.TestCase):
     def test_named_states_join_explicit_plans_and_no_label_input(self):
         states,plans,manifest=build(fixture(),max_states=5,horizons=(12,48))
         self.assertEqual(len(states),5)
-        self.assertEqual(len(manifest['feature_names']),283)
-        self.assertEqual(len(plans),5*1*2*3)   # LONG x 2 horizons x SL {2%,2.5%,3%}
+        self.assertEqual(len(manifest['feature_names']),369 + 3 * 16)
+        per_state=plans.groupby('state_id').size()
+        self.assertTrue((per_state==per_state.iloc[0]).all())
+        self.assertEqual(set(plans.tp_r),{3.5})
         self.assertEqual(set(plans.direction),{'LONG'})
         self.assertTrue(states.state_id.is_unique);self.assertTrue(plans.plan_id.is_unique)
         self.assertTrue(set(plans.state_id).issubset(set(states.state_id)))
@@ -56,7 +77,27 @@ class DatasetContractTests(unittest.TestCase):
         boundary=pd.Timestamp('2020-01-04 19:40')
         first_segment=plans[plans.segment_id==0]
         self.assertTrue((first_segment.label_available_ts<boundary).all())
-        self.assertTrue((states[states.segment_id==1].decision_open_ts>=gap.index[1100]+pd.Timedelta(minutes=5*288)).all())
+        self.assertTrue((states[states.segment_id==1].decision_open_ts>=gap.index[1100]+pd.Timedelta(minutes=5*336)).all())
+
+    def test_fixed_h864_asymmetric_geometry(self):
+        states, plans, manifest = build(
+            fixture(n=2500), max_states=2, stride=24, horizons=(864,),
+            h864_asym=True,
+        )
+        self.assertEqual(len(states), 2)
+        self.assertTrue((plans.horizon == 864).all())
+        self.assertTrue((plans.tp_r == 2.0).all())
+        self.assertTrue(plans.sl_pct.between(0.017, 0.025).all())
+        self.assertTrue((plans.fees_rt / plans.sl_pct <= 0.30).all())
+        self.assertIn('MAE_TRADE', plans.columns)
+        self.assertEqual(manifest['version'], 'plan-conditioned-spot-long-h864-asym-v1')
+        self.assertEqual(manifest['tp_grid'], [2.0])
+        self.assertEqual(manifest['tp_status'], 'H864_FIXED_TP_2R')
+        self.assertFalse(manifest['test_touched'])
+        entry_by_state = plans.groupby('state_id').entry_timestamp.first()
+        for row in states.itertuples():
+            self.assertEqual(row.decision_open_ts, entry_by_state.loc[row.state_id])
+            self.assertLessEqual(row.feature_available_at, row.decision_open_ts)
 
     def test_test_or_unavailable_data_cannot_be_fabricated(self):
         with self.assertRaises(ValueError):build(fixture(),split='test')

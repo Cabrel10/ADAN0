@@ -233,9 +233,10 @@ def _independent_recount(trades: list[dict[str, Any]]) -> dict[str, Any]:
             gl += -r
     return {
         "n_closed": closed,
-        "win_rate": round(wins / closed, 4) if closed else 0.0,
+        "win_rate": round(wins / closed, 4) if closed else None,
         "profit_factor": round(gw / gl, 4) if gl > 0 else None,
-        "expectancy": round(sum_ret / closed, 5) if closed else 0.0,
+        "expectancy": round(sum_ret / closed, 5) if closed else None,
+        "unavailable_reason": None if closed else "no closed trades in research mode (no paper/live execution data)",
     }
 
 
@@ -266,9 +267,17 @@ def validate(limit: int = 5000) -> dict[str, Any]:
         "expectancy": cmp("expectancy", tol=1e-4),
     }
     all_ok = all(c["match"] for c in checks.values())
+    # n_closed == 0 means no real trades exist — report not_available, not valid
+    n_closed_dash = checks["n_closed"]["dashboard"]
+    n_closed_val = n_closed_dash.get("value", n_closed_dash) if isinstance(n_closed_dash, dict) else n_closed_dash
+    n_closed_recomp = checks["n_closed"]["recomputed"]
+    has_real_data = (n_closed_val or 0) > 0 or (n_closed_recomp or 0) > 0
     return {
         "source": src,
         "computed_at": _now_iso(),
+        "status": ("mismatch" if not all_ok else ("valid" if has_real_data else "not_available")),
+        "unavailable_reason": (None if has_real_data else
+                               "Aucun trade exécuté : les trades candidats sont des plans de recherche, pas des exécutions."),
         "all_match": all_ok,
         "checks": checks,
     }

@@ -2,13 +2,13 @@
 Utility functions for the ADAN trading bot.
 """
 import os
-import yaml
 import joblib
 import numpy as np
 import pandas as pd
 from datetime import datetime
 import logging
 from typing import Dict, Any, Optional, List, Tuple, Union, Callable
+from .config import load_config
 
 def _is_running_in_colab():
     """Check if the code is running in Google Colab."""
@@ -96,8 +96,7 @@ def get_path(path_key, main_config_path_relative_to_root="config/main_config.yam
 
     # Essayer de lire le nom du répertoire depuis la configuration
     try:
-        with open(full_main_config_path, 'r') as f:
-            main_cfg = yaml.safe_load(f)
+        main_cfg = load_config(full_main_config_path)
 
         # Chercher la clé correspondante dans la section 'paths'
         dir_name_key = f"{path_key}_dir_name"  # ex: data_dir_name
@@ -109,19 +108,6 @@ def get_path(path_key, main_config_path_relative_to_root="config/main_config.yam
         logger = logging.getLogger("adan_trading_bot")
         logger.warning(f"Could not load directory name from config for '{path_key}': {e}")
         return os.path.join(project_root, path_key)
-
-def load_config(config_path):
-    """
-    Load a YAML configuration file.
-
-    Args:
-        config_path: Path to the configuration file.
-
-    Returns:
-        dict: Configuration as a dictionary.
-    """
-    with open(config_path, 'r') as f:
-        return yaml.safe_load(f)
 
 def save_to_pickle(obj, file_path):
     """

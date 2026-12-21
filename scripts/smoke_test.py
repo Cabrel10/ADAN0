@@ -2,7 +2,7 @@
 """
 ADAN0 Smoke Test — validates all 14 corrections (C1–C14) + 3 amendments.
 
-Run: python smoke_test.py
+Run: python scripts/smoke_test.py
 Exit code 0 = all checks pass.
 """
 import sys
@@ -30,7 +30,7 @@ def read_file(path):
 
 
 def main():
-    base = os.path.dirname(os.path.abspath(__file__))
+    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     src = os.path.join(base, "src", "adan_trading_bot")
 
     # ── CONFIG CHECKS ──────────────────────────────────────────────

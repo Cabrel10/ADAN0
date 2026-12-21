@@ -54,7 +54,7 @@ OUT_DIR = "data/labeled"
 LABEL_VERSION = "gate1-baseline-v2"
 SL_PCT = 0.012            # exploratory baseline; not permanently optimal
 TP_R = 3.5                # cible 3.5R
-MAX_HOLD = 288            # fenêtre de vérité : 24 h
+MAX_HOLD = 576            # fenêtre de vérité : 48h (horizon optimal identifié)
 WICK_MIN = 0.40
 LOOKBACK_SWEEP = 10
 SLOPE_TREND = 0.004       # pente 4h > 0.4 % → tendance
@@ -63,7 +63,8 @@ RANGE_ATR_TRAP = 1.8      # range 4h / ATR élevé → chop/piège
 FEATURE_COLS = [f"f{k}" for k in range(88)]
 NOUL_COLS = ["y_mfe_atteint_tp", "y_risque_adverse_faible", "y_expansion_imminente",
              "y_anomalie_donnees", "y_sweep_confirme", "y_reintegration_valide"]
-PLAN_COLS = ["y_win", "y_tp_first", "y_sl_first", "mfe", "mae", "time_to_tp", "time_to_sl", "net_return"]
+PLAN_COLS = ["y_win", "y_tp_first", "y_sl_first", "mfe", "mae", "time_to_tp", "time_to_sl", "net_return",
+             "mae_r", "time_to_mae", "flag_mae_gt_2pct", "flag_mae_gt_2p5pct", "flag_mae_gt_3pct"]
 LABEL_COLS = NOUL_COLS + ["y_regime", "y_direction", "y_qualite_setup", "y_conviction"] + PLAN_COLS
 
 
@@ -262,6 +263,28 @@ def compute_labels(b: NestedStateBuilder, feats: np.ndarray):
                  np.where(y_sl_first == 1, -1.0 - fees_r, 0.0)).astype(np.float64)
     y_win = (y_tp_first == 1).astype(np.int64)
     y_lowmae = (valid & (y_sl_first == 0)).astype(np.int64)
+    
+    # ── NOUVELLES COLONNES MAE ENRICHIES ──
+    mae_r = (mae / SL_PCT).astype(np.float32)  # MAE en unités de SL
+    
+    # Trouver time_to_mae (bar où MAE atteint, approximation via re-scan)
+    time_to_mae = np.zeros(n, dtype=np.int64)
+    for i in range(n):
+        if not valid[i] or mae[i] == 0:
+            continue
+        for k in range(1, MAX_HOLD + 1):
+            j = i + k
+            if j >= n:
+                break
+            lj = l[j]
+            adv = (entry[i] - lj) / entry[i] if is_long[i] else (h[j] - entry[i]) / entry[i]
+            if adv >= mae[i] * 0.99:  # Tolérance 1%
+                time_to_mae[i] = k
+                break
+    
+    flag_mae_gt_2pct = (mae > 0.02).astype(np.int64)
+    flag_mae_gt_2p5pct = (mae > 0.025).astype(np.int64)
+    flag_mae_gt_3pct = (mae > 0.03).astype(np.int64)
 
     # ── Réintégration : clôture suivante de retour dans le range ──
     next_c = np.roll(c, -1)
@@ -299,6 +322,11 @@ def compute_labels(b: NestedStateBuilder, feats: np.ndarray):
         "y_sl_first": y_sl_first,
         "mfe": mfe,
         "mae": mae,
+        "mae_r": mae_r,
+        "time_to_mae": time_to_mae,
+        "flag_mae_gt_2pct": flag_mae_gt_2pct,
+        "flag_mae_gt_2p5pct": flag_mae_gt_2p5pct,
+        "flag_mae_gt_3pct": flag_mae_gt_3pct,
         "time_to_tp": time_to_tp,
         "time_to_sl": time_to_sl,
         "net_return": net_return,
@@ -340,9 +368,19 @@ def compute_plan_outcomes(b, decision_indices, candidates, *, fees_rt,
     """State × explicit candidate outcomes, conditional on hypothetical filled entry.
 
     No direction classifier: each supplied LONG/SHORT/SL/TP/horizon is evaluated.
-    MFE/MAE and touch times span the FULL candidate horizon (uncensored excursion).
-    Touch times are 1-based, 0 means not touched. Same-bar ambiguity => SL first.
-    SL gaps are filled conservatively at the worse of stop or bar OPEN.
+    MAE/MFE are CENSORED at the effective exit, per the standing label contract
+    (audit_labels findings: "MFE/MAE stop on the first exit event and include
+    the full exit bar"): the excursion window runs entry bar i+1 .. exit bar
+    inclusive; TIMEOUT keeps the full horizon window. The former uncensored
+    full-horizon excursions are preserved as diagnostic-only DRAWDOWN_48H_* /
+    MFE_48H columns — they measure the MARKET over 48h, never the risk of the
+    trade, and must never serve as a trade-risk training target.
+    Touch times are 1-based, 0 means not touched. Same-bar TP∩SL ambiguity
+    resolves conservatively to SL first; the bars are counted in
+    N_TP_SL_SAME_BAR, never re-ordered intrabar. SL gaps are filled
+    conservatively at the worse of stop or bar OPEN. FLAG_MAE_TRADE_GT_* are
+    absolute threshold metrics; FLAG_MAE_TRADE_R_GT_* are thresholds relative
+    to the plan's REAL SL distance (fraction of the SL barrier consumed).
     Timeout is marked to horizon CLOSE and charged round-trip costs. NET_RETURN
     is R, Y_WIN is positive net R, and differs from Y_TP_FIRST on some timeouts.
     Maker fill probability/slippage is NOT inferred from OHLC: this API does not
@@ -397,6 +435,22 @@ def compute_plan_outcomes(b, decision_indices, candidates, *, fees_rt,
             exit_price = max(stop, exit_open) if short else min(stop, exit_open)
         gross = (entry - exit_price) / risk if short else (exit_price - entry) / risk
         net = float(gross - fees_rt / plan.sl_pct)
+        # ── Censure au risque du trade (contrat étiquettes : sortie effective,
+        # contenant de sortie INCLUS). Index de sortie canonique 0-based : les
+        # touch times 1-based t_tp/t_sl sont déjà produits par le moteur de
+        # barrières ci-dessus ; jamais recalculés, jamais convertis deux fois.
+        k_end = (t_tp if tp_first else (t_sl if sl_first else plan.horizon)) - 1
+        adverse_trade = adverse[:k_end + 1]
+        favorable_trade = favorable[:k_end + 1]
+        mae_trade = float(max(0., adverse_trade.max()))
+        mfe_trade = float(max(0., favorable_trade.max()))
+        mae_trade_r = mae_trade / plan.sl_pct
+        # Ambiguïté intrabougie DÉNOMBRÉE, jamais résolue par invention d'ordre :
+        # toute barre du trade où HIGH touche TP et LOW touche SL simultanément.
+        # (Convention conservatrice SL-first déjà appliquée aux labels outcome.)
+        n_same_bar = int((hit_tp[:k_end + 1] & hit_sl[:k_end + 1]).sum())
+        full_mae = float(max(0., adverse.max()))
+        full_mfe = float(max(0., favorable.max()))
         rows.append({"decision_timestamp": b.ts[i], "entry_timestamp": b.ts[i + 1],
                      "direction": plan.direction, "sl_pct": plan.sl_pct, "tp_r": plan.tp_r,
                      "horizon": plan.horizon, "execution_mode": plan.execution_mode,
@@ -405,7 +459,25 @@ def compute_plan_outcomes(b, decision_indices, candidates, *, fees_rt,
                      "exit_fill_assumption": "STOP_MARKET_WORSE_OF_STOP_OR_OPEN_TP_AT_TARGET_TIMEOUT_AT_CLOSE",
                      "Y_WIN": int(net > 0), "Y_TP_FIRST": tp_first,
                      "Y_SL_FIRST": sl_first, "TIMEOUT": int(timeout),
-                     "MFE": float(max(0., favorable.max())), "MAE": float(max(0., adverse.max())),
+                     # ── Excursion du TRADE (censurée à la sortie effective, barre de sortie incluse) ──
+                     "MFE_TRADE": mfe_trade, "MAE_TRADE": mae_trade,
+                     "MAE_TRADE_R": mae_trade_r,
+                     "TIME_TO_MAE_TRADE": int(np.argmax(adverse_trade) + 1),
+                     "FLAG_MAE_TRADE_GT_2PCT": int(mae_trade > 0.02),
+                     "FLAG_MAE_TRADE_GT_2P5PCT": int(mae_trade > 0.025),
+                     "FLAG_MAE_TRADE_GT_3PCT": int(mae_trade > 0.03),
+                     "FLAG_MAE_TRADE_R_GT_050": int(mae_trade_r > 0.5),
+                     "FLAG_MAE_TRADE_R_GT_075": int(mae_trade_r > 0.75),
+                     "N_TP_SL_SAME_BAR": n_same_bar,
+                     # ── Anciennes excursions PLEINE FENÊTRE 48h : diagnostic MARCHÉ,
+                     #    jamais cible du risque du trade (renommées sémantiquement) ──
+                     "MFE_48H": full_mfe,
+                     "DRAWDOWN_48H": full_mae,
+                     "DRAWDOWN_48H_R": full_mae / plan.sl_pct,
+                     "TIME_TO_DRAWDOWN_48H": int(np.argmax(adverse) + 1) if len(adverse) > 0 else 0,
+                     "FLAG_DRAWDOWN_48H_GT_2PCT": int(full_mae > 0.02),
+                     "FLAG_DRAWDOWN_48H_GT_2P5PCT": int(full_mae > 0.025),
+                     "FLAG_DRAWDOWN_48H_GT_3PCT": int(full_mae > 0.03),
                      "TIME_TO_TP": t_tp, "TIME_TO_SL": t_sl, "NET_RETURN": net,
                      "return_unit": "R", "excursion_unit": "price_fraction",
                      "touch_time_unit": "5m_bars_from_entry_1_based_zero_censored"})

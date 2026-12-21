@@ -168,3 +168,80 @@ if failures:
     sys.exit(1)
 print("✅ TOUS LES TESTS PASSENT — causalité du LivingStateSnapshot prouvée.")
 print("   (futur muté sans effet · contenants vivants exacts · intégrité active)")
+
+# ─── T8 : indicateurs multi-TF (ind_1h, ind_4h) ─────────────────────────────
+print("\n" + "=" * 72)
+print("T8 — Indicateurs techniques multi-TF (ind_1h, ind_4h)")
+print("=" * 72)
+
+# Créer un DataFrame avec indicateurs synthétiques
+df_ind = make_df(n=1000, seed=42)
+ind_cols = ["rsi_14", "macdh_12_26_9", "ema_20_ratio", "atr_pct", "adx_14", "di_delta",
+            "bb_percent_b_20_2", "obv_slope", "volume_ratio_20", "volatility_ratio_14_50",
+            "fib_ratio", "price_action", "vwap_ratio", "market_structure", "bb_width_20_2", "log_return"]
+for col in ind_cols:
+    # Générer des valeurs déterministes différentes par barre
+    rng = np.random.default_rng(hash(col) % 100)
+    df_ind[col] = rng.uniform(0, 100, len(df_ind))
+
+# Construire le builder et extraire un snapshot au-delà de 5 contenants 1h fermés
+builder_ind = NestedStateBuilder(df_ind)
+test_idx = 300  # ~25h de données 5m = ~25 contenants 1h, donc on a des 1h fermées
+snap = builder_ind.snapshot(test_idx)
+
+# Vérification 1: ind_5m existe
+check_5m = snap.ind_5m is not None and "rsi_14" in snap.ind_5m
+check("ind_5m contient rsi_14", check_5m)
+
+# Vérification 2: ind_1h existe et est différent de ind_5m
+check_1h = (snap.ind_1h is not None 
+            and "rsi_14" in snap.ind_1h 
+            and snap.ind_1h["rsi_14"] is not None
+            and snap.ind_5m["rsi_14"] is not None)
+if check_1h:
+    check_1h = snap.ind_1h["rsi_14"] != snap.ind_5m["rsi_14"]
+check("ind_1h existe et diffère de ind_5m['rsi_14']", check_1h,
+      f"ind_5m rsi={snap.ind_5m.get('rsi_14'):.4f}, ind_1h rsi={snap.ind_1h.get('rsi_14', 'None')}")
+
+# Vérification 3: ind_4h existe et est différent de ind_5m
+check_4h = (snap.ind_4h is not None 
+            and "rsi_14" in snap.ind_4h 
+            and snap.ind_4h["rsi_14"] is not None
+            and snap.ind_5m["rsi_14"] is not None)
+if check_4h:
+    check_4h = snap.ind_4h["rsi_14"] != snap.ind_5m["rsi_14"]
+check("ind_4h existe et diffère de ind_5m['rsi_14']", check_4h,
+      f"ind_5m rsi={snap.ind_5m.get('rsi_14'):.4f}, ind_4h rsi={snap.ind_4h.get('rsi_14', 'None')}")
+
+# Vérification 4: test spécifique à snapshot(5000) avec données plus volumineuses
+print("\nT8b — Test spécifique snapshot(5000)")
+df_large = make_df(n=6000, seed=43)
+for col in ind_cols:
+    rng = np.random.default_rng(hash(col) % 100)
+    df_large[col] = rng.uniform(0, 100, len(df_large))
+
+builder_large = NestedStateBuilder(df_large)
+snap_5000 = builder_large.snapshot(5000)
+
+# À i=5000 (~347 heures de données 5m), on devrait avoir des 1h et 4h fermées
+check_5000_1h = (snap_5000.ind_1h is not None 
+                 and "rsi_14" in snap_5000.ind_1h 
+                 and snap_5000.ind_1h["rsi_14"] is not None
+                 and snap_5000.ind_1h["rsi_14"] != snap_5000.ind_5m["rsi_14"])
+check("snapshot(5000).ind_1h['rsi_14'] != .ind_5m['rsi_14']", check_5000_1h,
+      f"ind_5m={snap_5000.ind_5m.get('rsi_14'):.4f}, ind_1h={snap_5000.ind_1h.get('rsi_14', 'None')}")
+
+check_5000_4h = (snap_5000.ind_4h is not None 
+                 and "rsi_14" in snap_5000.ind_4h 
+                 and snap_5000.ind_4h["rsi_14"] is not None
+                 and snap_5000.ind_4h["rsi_14"] != snap_5000.ind_5m["rsi_14"])
+check("snapshot(5000).ind_4h['rsi_14'] != .ind_5m['rsi_14']", check_5000_4h,
+      f"ind_5m={snap_5000.ind_5m.get('rsi_14'):.4f}, ind_4h={snap_5000.ind_4h.get('rsi_14', 'None')}")
+
+# ─── Verdict final ────────────────────────────────────────────────────────────
+print("\n" + "=" * 72)
+if failures:
+    print(f"❌ {len(failures)} test(s) en échec : {failures}")
+    sys.exit(1)
+print("✅ SMOKE TEST COMPLET — ind_1h et ind_4h opérationnels")
+print("   (multi-TF indicators · values différentes · snapshot(5000) OK)")

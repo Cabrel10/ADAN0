@@ -39,6 +39,37 @@ class ATR1hObservation:
 class CanonicalATR1h:
     def __init__(self, values, ids, candles):
         self.values, self.ids, self.candles = values, ids, candles
+        # The hourly provenance tuple depends ONLY on hour_id, while close (and
+        # therefore `fraction`) changes per 5m bar. Rebuilding 14 dataclasses via
+        # iterrows() cost ~2 ms per observation; cache by hour and read contiguous
+        # arrays instead. Purely a speed change: same values, same provenance.
+        self._id_min = int(candles.index[0])
+        self._id_max = int(candles.index[-1])
+        self._size = len(candles)
+        self._h = candles["h"].to_numpy(np.float64)
+        self._l = candles["l"].to_numpy(np.float64)
+        self._c = candles["c"].to_numpy(np.float64)
+        self._prev_c = candles["prev_c"].to_numpy(np.float64)
+        self._tr = candles["tr"].to_numpy(np.float64)
+        self._bootstrap = candles["bootstrap"].to_numpy(bool)
+        self._hours_cache: dict[int, tuple[ATRHour, ...]] = {}
+
+    def _provenance(self, hour_id: int) -> tuple[ATRHour, ...]:
+        cached = self._hours_cache.get(hour_id)
+        if cached is not None:
+            return cached
+        start = hour_id - 14 - self._id_min
+        stop = hour_id - 1 - self._id_min
+        if start < 0 or stop >= self._size or stop < start + 13:
+            raise ValueError("Canonical ATR provenance must have 14 source hours")
+        hours = tuple(
+            ATRHour(pd.Timestamp(hour_id_ * 3600 * 10**9),
+                    float(self._h[j]), float(self._l[j]), float(self._c[j]),
+                    float(self._prev_c[j]), float(self._tr[j]), bool(self._bootstrap[j]))
+            for hour_id_, j in zip(range(hour_id - 14, hour_id), range(start, stop + 1))
+        )
+        self._hours_cache[hour_id] = hours
+        return hours
 
     def observation(self, i, close):
         hour_id = int(self.ids[i])
@@ -46,12 +77,7 @@ class CanonicalATR1h:
         valid = bool(np.isfinite(value) and np.isfinite(close) and close > 0)
         hours = ()
         if valid:
-            records = self.candles.loc[hour_id - 14:hour_id - 1]
-            hours = tuple(ATRHour(pd.Timestamp(int(k) * 3600 * 10**9),
-                                 float(r.h), float(r.l), float(r.c), float(r.prev_c),
-                                 float(r.tr), bool(r.bootstrap)) for k, r in records.iterrows())
-            if len(hours) != 14:
-                raise ValueError("Canonical ATR provenance must have 14 source hours")
+            hours = self._provenance(hour_id)
         return ATR1hObservation(value, value / close if valid else float("nan"), valid,
                                 pd.Timestamp(hour_id * 3600 * 10**9) if valid else None,
                                 hours, reason="" if valid else "warmup_or_incomplete_invalid_hour_or_price")

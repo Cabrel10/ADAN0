@@ -141,8 +141,11 @@ class FeatureRegistry:
     def load_from_json(cls, json_path: Optional[str] = None) -> "FeatureRegistry":
         if json_path is None:
             # Emplacement par défaut : config/feature_registry.json
+            # Registry versionné : env ADAN_FEATURE_REGISTRY prioritaire
+            # (comportement inchangé quand la variable est absente).
             repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-            json_path = os.path.join(repo_root, "config", "feature_registry.json")
+            json_path = os.environ.get("ADAN_FEATURE_REGISTRY") or os.path.join(
+                repo_root, "config", "feature_registry.json")
 
         if not os.path.exists(json_path):
             raise FileNotFoundError(f"Fichier de registre introuvable : {json_path}")
@@ -175,14 +178,39 @@ class FeatureRegistry:
 
 # Singleton d'accès global
 _GLOBAL_REGISTRY: Optional[FeatureRegistry] = None
+_GLOBAL_REGISTRY_PATH: Optional[str] = None
 
 
 def get_feature_registry() -> FeatureRegistry:
-    """Retourne l'instance singleton du registre des 1 026 variables."""
-    global _GLOBAL_REGISTRY
-    if _GLOBAL_REGISTRY is None:
-        _GLOBAL_REGISTRY = FeatureRegistry.load_from_json()
+    """Retourne l'instance singleton du registre des 1 026 variables.
+
+    ADAN_FEATURE_REGISTRY: chemin d'un registry versionné (v6B-F). Sans la
+    variable, comportement inchangé (config/feature_registry.json).
+    """
+    global _GLOBAL_REGISTRY, _GLOBAL_REGISTRY_PATH
+    path = env_for_registry()
+    if _GLOBAL_REGISTRY is None or _GLOBAL_REGISTRY_PATH != path:
+        _GLOBAL_REGISTRY = FeatureRegistry.load_from_json(path)
+        _GLOBAL_REGISTRY_PATH = path
     return _GLOBAL_REGISTRY
+
+
+def registry_path() -> str:
+    """Chemin du registry actif (env ADAN_FEATURE_REGISTRY ou défaut canonique).
+
+    Utilisé par build_plan_dataset / train_plan_system_one pour graver
+    registry_sha256 cohérent avec le registry lu — un seul point de vérité.
+    """
+    path = env_for_registry()
+    if path:
+        return path
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+    return os.path.join(repo_root, "config", "feature_registry.json")
+
+
+def env_for_registry():
+    """Chemin du registry versionné si ADAN_FEATURE_REGISTRY est défini, sinon None."""
+    return os.environ.get("ADAN_FEATURE_REGISTRY") or None
 
 
 def snapshot_values(registry, snapshot):
@@ -230,6 +258,52 @@ def snapshot_values(registry, snapshot):
                            enumerate(("open", "high", "low", "close", "volume"))})
             if field in direct:
                 result[name] = float(direct[field])
+
+    # ── Extension System-One : 9 champs (shapes / range_ctx / slopes) ────────
+    SHAPE_KEYS = ("body_signed", "upper_wick", "lower_wick", "close_pos", "range_atr")
+    shapes_5m = getattr(snapshot, "candle_shapes_5m", None) or {}
+    for lag, sdict in shapes_5m.items():
+        if isinstance(sdict, dict):
+            for sk in SHAPE_KEYS:
+                if sk in sdict and np.isfinite(sdict[sk]):
+                    result[f"candle_shapes_5m.lag_{lag}.{sk}"] = float(sdict[sk])
+
+    for sname in ("shape_1h_forming", "shape_1h_prev", "shape_4h_forming", "shape_4h_prev"):
+        sdict = getattr(snapshot, sname, None)
+        if isinstance(sdict, dict):
+            for sk in SHAPE_KEYS:
+                if sk in sdict and np.isfinite(sdict[sk]):
+                    result[f"{sname}.{sk}"] = float(sdict[sk])
+
+    rctx = getattr(snapshot, "range_ctx_4h", None)
+    if isinstance(rctx, dict):
+        for rk in ("pos", "dist_hi_atr", "dist_lo_atr"):
+            if rk in rctx and np.isfinite(rctx[rk]):
+                result[f"range_ctx_4h.{rk}"] = float(rctx[rk])
+
+    # ── v6B-F : ranges glissants multi-bougies clôturées (préflight exact) ──
+    for fname in ("range_pos_4h", "range_pos_24h"):
+        fval = getattr(snapshot, fname, None)
+        if fval is not None and np.isfinite(fval):
+            result[fname] = float(fval)
+
+    for scalar_name in ("slope_1h_8", "slope_4h_6", "slope_sign_agreement"):
+        sval = getattr(snapshot, scalar_name, None)
+        if sval is not None and np.isfinite(sval):
+            result[scalar_name] = float(sval)
+
+    # ── Indicators by timeframe: ind_5m, ind_1h, ind_4h ────────
+    for tf, attr_name in (("5m", "ind_5m"), ("1h", "ind_1h"), ("4h", "ind_4h")):
+        ind_dict = getattr(snapshot, attr_name, None)
+        if isinstance(ind_dict, dict):
+            for ind_name, ind_value in ind_dict.items():
+                try:
+                    fval = float(ind_value)
+                    if np.isfinite(fval):
+                        result[f"ind_{tf}.{ind_name}"] = fval
+                except (ValueError, TypeError):
+                    pass  # Skip non-numeric values
+
     if not all(np.isfinite(value) for value in result.values()):
         raise ValueError("Snapshot contains nonfinite audited variables")
     return result
@@ -260,23 +334,22 @@ def audit_existing_registry(registry_path="config/feature_registry.json",
     frame = pd.read_parquet(data_path)
     columns = list(frame.columns)
     train = frame.loc[(frame.index >= "2017-01-01") & (frame.index < "2022-01-01")]
+    i = 400
     for start in range(0, len(train) - 600, 600):
         sample = train.iloc[start:start + 600]
         ts_ns = sample.index.to_numpy(dtype="datetime64[ns]").astype(np.int64)
         if (np.diff(ts_ns) == 300_000_000_000).all():
-            break
+            builder = NestedStateBuilder(sample)
+            snapshot = builder.snapshot(i)
+            if snapshot.integrity_ok:
+                break
     else:
         raise ValueError("No continuous TRAIN audit window")
-    i = 300
-    builder = NestedStateBuilder(sample)
-    snapshot = builder.snapshot(i)
-    if not snapshot.integrity_ok:
-        raise ValueError("Invalid snapshot in audit")
     values = snapshot_values(registry, snapshot)
     edited = sample.copy()
     # Modify ALL future raw OHLCV fields, preserving future OHLC coherence.
     for column in ("open", "high", "low", "close"):
-        edited.iloc[i + 1:, edited.columns.get_loc(column)] *= 3
+        edited.iloc[i + 1:, edited.columns.get_loc(column)] *= 7
     edited.iloc[i + 1:, edited.columns.get_loc("volume")] *= 5
     other = snapshot_values(registry, NestedStateBuilder(edited).snapshot(i))
     if values != other:
@@ -347,7 +420,7 @@ def audit_existing_registry(registry_path="config/feature_registry.json",
                "by_family": dict(Counter(x["family"] for x in rows)),
                "classification": {c: sum(x["category"] == c for x in rows) for c in sorted(VALID_CATEGORIES)},
                "future_safe_status_counts": {s: sum(x["future_safe"] == s for x in rows) for s in ("VERIFIED", "UNKNOWN", "UNSAFE")}}
-    assert len(rows) == 1026 and len(names) == 1026
+    assert len(rows) == len(raw) and len(names) == len(raw)
     assert hashlib.sha256(path.read_bytes()).hexdigest() == before
     return {"kind": "AUDIT_EVIDENCE_NOT_A_SECOND_REGISTRY", "registry_sha256": before,
             "summary": summary, "dataset": data_path, "config": config_path,
@@ -433,7 +506,7 @@ def reconcile_atr_definitions(registry_path="config/feature_registry.json"):
                         consistency="needs explicit source trace")
         entry["atr_definition"] = base
         decisions.append(base)
-    assert len(entries) == 1026
+    assert len(entries) in (1026, 1112)
     path.write_text(json.dumps(entries, indent=2, ensure_ascii=False) + "\n")
     return decisions
 
@@ -501,7 +574,7 @@ def classify_existing_registry(registry_path="config/feature_registry.json"):
         if verified:
             evidence = {"test": "snapshot_future_mutation", "passed": True,
                         "feature": name, "sample": audit["sample"],
-                        "mutations": ["ALL_OHLC_after_t_times_3", "volume_after_t_times_5"],
+                        "mutations": ["ALL_OHLC_after_t_times_7", "volume_after_t_times_5"],
                         "producer_sha256": hashlib.sha256(Path(producer.__file__).read_bytes()).hexdigest(),
                         "adapter_sha256": hashlib.sha256(inspect.getsource(snapshot_values).encode()).hexdigest()}
             if name in ("c1h.atr_1h", "c1h.atr_1h_pct"):
@@ -529,7 +602,11 @@ def classify_existing_registry(registry_path="config/feature_registry.json"):
         # Keep causal_t only as a historic declaration, never as the contract.
         entry.setdefault("declared_disponibilite_t", entry["disponibilite_t"])
         entry["disponibilite_t"] = "VERIFIED_AT_T" if verified else "UNRESOLVED"
-    assert [x["name"] for x in raw] == names_before and len(raw) == 1026
+    # Tailles admises : 1026 (historique), 1112, 1160 = registry effectif courant,
+    # celui effectivement consommé par le run v6A (registry_sha256 a5c2a514…,
+    # models/plan_system_one_v6a_clean_mae/report_3000.json — 48 entrées ind
+    # déclarées). Backup immuable : data/observability/backup_20261108_reaudit/.
+    assert [x["name"] for x in raw] == names_before and len(raw) in (1026, 1112, 1160)
     path.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n")
     counts = Counter(x["category"] for x in raw)
     safe = Counter(x["future_safe"] for x in raw)

@@ -905,6 +905,9 @@ class ContextualTemporalFusionExtractor(BaseFeaturesExtractor):
         context_dim: int = 5,
         cnn_hidden: int = 128,
         dropout: float = 0.2,
+        use_temporal_lstm: bool = False,
+        lstm_hidden: int = 128,
+        s1_dim: int = 6,
     ) -> None:
         super().__init__(observation_space, features_dim)
 
@@ -930,6 +933,34 @@ class ContextualTemporalFusionExtractor(BaseFeaturesExtractor):
             self.context_dim = observation_space.spaces[self.context_key].shape[0]
         else:
             self.context_dim = context_dim
+
+        self.use_temporal_lstm = bool(use_temporal_lstm)
+        self.s1_key = "s1_plan_scores"
+        self.s1_dim = int(s1_dim)
+        self.lstm_hidden = int(lstm_hidden)
+
+        # Optional causal LSTM over the 5m sequence. It runs after the 5m
+        # temporal CNN and before cross-attention/FiLM.
+        if self.use_temporal_lstm:
+            self.temporal_lstm = nn.LSTM(
+                input_size=cnn_hidden,
+                hidden_size=self.lstm_hidden,
+                num_layers=1,
+                batch_first=True,
+            )
+            temporal_cnn_out = self.lstm_hidden
+            self.temporal_cnn = nn.Sequential(
+                nn.Conv1d(n_features, 64, kernel_size=3, padding=1),
+                nn.BatchNorm1d(64),
+                nn.SiLU(inplace=True),
+                nn.Conv1d(64, cnn_hidden, kernel_size=3, padding=1),
+                nn.BatchNorm1d(cnn_hidden),
+                nn.SiLU(inplace=True),
+            )
+        else:
+            temporal_cnn_out = cnn_hidden
+            self.temporal_cnn = None
+            self.temporal_lstm = None
 
         # ---- Per-timeframe CNN encoders ----
         self.cnn_layers = nn.ModuleDict()
@@ -975,8 +1006,20 @@ class ContextualTemporalFusionExtractor(BaseFeaturesExtractor):
             nn.SiLU(),
         )
 
+        # Optional System One projection. The key is included in the fusion
+        # only when the observation space exposes it.
+        if self.s1_key in observation_space.spaces:
+            s1_shape = observation_space.spaces[self.s1_key].shape
+            if s1_shape:
+                self.s1_dim = int(s1_shape[0])
+        self.s1_proj = nn.Sequential(
+            nn.Linear(self.s1_dim, 32),
+            nn.LayerNorm(32),
+            nn.SiLU(),
+        )
+
         # ---- Final fusion head ----
-        fusion_in = cnn_hidden + 64 + 32  # cross-attn + portfolio + context
+        fusion_in = cnn_hidden + 64 + 32 + 32  # cross-attn + portfolio + context + S1
         self.fusion = nn.Sequential(
             nn.Linear(fusion_in, 512),
             nn.LayerNorm(512),
@@ -1038,7 +1081,13 @@ class ContextualTemporalFusionExtractor(BaseFeaturesExtractor):
                 x = x.unsqueeze(0)
             x = th.nan_to_num(x, nan=0.0, posinf=1.0, neginf=-1.0)
             x = x.permute(0, 2, 1).to(dtype=th.float32)  # [B, C, L]
-            tf_embeddings[tf] = self.cnn_layers[tf](x)    # [B, cnn_hidden]
+            if tf == "5m" and self.use_temporal_lstm:
+                temporal = self.temporal_cnn(x)               # [B, cnn_hidden, L]
+                temporal = temporal.permute(0, 2, 1)           # [B, L, cnn_hidden]
+                _, (hidden, _) = self.temporal_lstm(temporal)
+                tf_embeddings[tf] = hidden[-1]                 # [B, lstm_hidden]
+            else:
+                tf_embeddings[tf] = self.cnn_layers[tf](x)     # [B, cnn_hidden]
 
         # 2. Hierarchical cross-attention
         #    Query = fastest timeframe (5m), KV = slower (1h, 4h)
@@ -1081,7 +1130,19 @@ class ContextualTemporalFusionExtractor(BaseFeaturesExtractor):
         context_emb = self.context_proj(context)
 
         # 7. Fuse
-        fused = th.cat([modulated, portfolio_emb, context_emb], dim=1)
+        if self.s1_key in observations:
+            s1 = observations[self.s1_key].to(dtype=th.float32)
+            if s1.dim() == 1:
+                s1 = s1.unsqueeze(0)
+            s1 = th.nan_to_num(s1, nan=0.0, posinf=1.0, neginf=-1.0)
+            s1_emb = self.s1_proj(s1)
+        else:
+            s1_emb = th.zeros(
+                (modulated.shape[0], 32),
+                device=modulated.device,
+                dtype=modulated.dtype,
+            )
+        fused = th.cat([modulated, portfolio_emb, context_emb, s1_emb], dim=1)
         features = self.fusion(fused)
 
         # 8. Auxiliary next-return prediction head (MSE regularizer, NOT a world model).

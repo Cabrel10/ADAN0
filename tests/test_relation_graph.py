@@ -18,9 +18,9 @@ class GraphTests(unittest.TestCase):
 
     def test_sparse_topology(self):
         summary = self.graph.validate()
-        self.assertEqual(summary['total_nodes'], 1026)
-        self.assertEqual(summary['total_edges'], 540)
-        self.assertEqual(self.graph.get_edge_index().shape, (2, 540))
+        self.assertEqual(summary['total_nodes'], len(self.registry))
+        self.assertEqual(summary['total_edges'], 958)
+        self.assertEqual(self.graph.get_edge_index().shape, (2, 958))
         self.assertGreater(summary['sparsity_pct'], 99.9)
 
     def test_open_aggregations_are_not_silently_dropped(self):
@@ -131,7 +131,7 @@ class GraphTests(unittest.TestCase):
     def test_sparse_scatter_equals_independent_loop_and_backprop(self):
         torch.manual_seed(1729)
         layer = SparseRelationConv(3, 4)
-        x = torch.randn(2, 1026, 3, requires_grad=True)
+        x = torch.randn(2, len(self.registry), 3, requires_grad=True)
         indices, weights = self.graph.get_edge_index(), self.graph.get_edge_weights()
         actual = layer(x, indices, weights)
         expected = layer.lin_self(x)

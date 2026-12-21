@@ -2,7 +2,6 @@
 Module d'initialisation du modèle PPO avec configuration personnalisée.
 """
 import os
-import yaml
 import torch
 import numpy as np
 from stable_baselines3 import PPO
@@ -11,15 +10,9 @@ from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.utils import set_random_seed
 
+from adan_trading_bot.common.config import load_config
 from adan_trading_bot.model.custom_cnn import CustomCNN
 
-def load_config(config_path):
-    """
-    Charge la configuration depuis un fichier YAML.
-    """
-    with open(config_path, 'r') as f:
-        config = yaml.safe_load(f)
-    return config
 
 def create_callbacks(config, eval_env=None):
     """

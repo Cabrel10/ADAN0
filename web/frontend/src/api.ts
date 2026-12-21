@@ -6,6 +6,7 @@ export interface ProcessInfo {
   cpu_percent?: number;
   memory_percent?: number;
   elapsed_sec?: number;
+  kind?: string;
 }
 
 export interface TrainingStatus {
@@ -256,6 +257,33 @@ export const api = {
       "/api/metrics/equity_drawdown"
     ),
   agentSnapshot: () => get<AgentSnapshot>("/api/agent/snapshot"),
+  // Quant Research Mission Control (Sections 3A-3E)
+  quantOverview: () => get<any>("/api/quant/overview"),
+  quantSelection: () => get<any>("/api/quant/selection"),
+  quantDataAudit: () => get<any>("/api/quant/data-audit"),
+  quantMtfState: (split = "val", idx = 0) =>
+    get<any>(`/api/quant/mtf-state?split=${split}&state_index=${idx}`),
+  quantTradeIndex: (split = "val") =>
+    get<any>(`/api/quant/trade-index?split=${split}`),
+  quantPlanWindow: (split = "val", idx = 0, planId?: string) =>
+    get<any>(
+      `/api/quant/plan-window?split=${split}&state_index=${idx}` +
+        (planId ? `&plan_id=${encodeURIComponent(planId)}` : "")
+    ),
+  quantModelInspect: (split = "val", idx = 0, planId?: string) =>
+    get<any>(
+      `/api/quant/model-inspect?split=${split}&state_index=${idx}` +
+        (planId ? `&plan_id=${encodeURIComponent(planId)}` : "")
+    ),
+  quantTradesJournal: (split = "val", limit = 100, year?: number, outcome?: string) => {
+    const q = new URLSearchParams({ split, limit: String(limit) });
+    if (year) q.set("year", String(year));
+    if (outcome) q.set("outcome_filter", outcome);
+    return get<any>(`/api/quant/trades-journal?${q}`);
+  },
+  quantValidate: () => get<any>("/api/quant/validate"),
+  quantRlEpisode: (variant = "A", seed = 1729, start = 0, limit = 250) =>
+    get<any>(`/api/quant/rl-episode?variant=${variant}&seed=${seed}&start=${start}&limit=${limit}`),
 };
 
 // ---- Reliable metrics types (with provenance) ----
@@ -277,6 +305,8 @@ export interface ValidationCheck {
 export interface ValidationResult {
   source: string;
   computed_at: string;
+  status: "valid" | "mismatch" | "not_available";
+  unavailable_reason?: string | null;
   all_match: boolean;
   checks: Record<string, ValidationCheck>;
 }

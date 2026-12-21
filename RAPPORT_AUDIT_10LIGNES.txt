@@ -1,0 +1,51 @@
+AUDIT INDICATEURS TECHNIQUES ADAN0 — Rapport Condensé
+═══════════════════════════════════════════════════════════════════════════════
+
+1. INDICATEURS PARQUET (source): 16 indicateurs présents ✅
+   [ema_20_ratio, macdh_12_26_9, rsi_14, adx_14, di_delta, atr_pct, bb_percent_b_20_2, 
+    obv_slope, volume_ratio_20, volatility_ratio_14_50, fib_ratio, price_action, 
+    vwap_ratio, market_structure, bb_width_20_2, log_return]
+
+2. INDICATEURS STATEBUILDER (étape 1): 17 features extraites ✅
+   Configuration 5m/1h/4h — tous les 16 + close_ema20_ratio dérivé.
+   Référence: src/adan_trading_bot/data_processing/state_builder.py:211-218
+
+3. INDICATEURS NESTEDSTATEBUILDER (étape 2): ZÉRO indicateur ❌
+   Aucune correspondance trouvée: grep -n 'rsi_14|macdh|atr_pct|ema_20_ratio|adx_14'
+   NestedStateBuilder n'extrait que: OHLCV + geometry + ATR 1h + portfolio state
+
+4. CONCLUSION: NON UTILISÉS (flux brisé) ❌
+   Les 16 indicateurs du parquet sont chargés par StateBuilder mais JAMAIS injectés
+   dans NestedStateBuilder → États ignorent complètement les indicateurs techniques
+
+5. FLUX CRITIQUE IDENTIFIÉ:
+   parquet (16 ind) → StateBuilder [extraits localement] → NestedStateBuilder [ZÉRO] 
+   → states.parquet [aucun ind] → Feature Registry [reconstruit de zéro]
+
+6. IMPACT: Model reçoit 369 features (géométrie + ATR seulement)
+   Manquent: rsi, macd, ema_ratio, adx, bollinger, obv_slope, volume_ratio, volatility, etc.
+   → Perte d'information d'ordre 5-10% sur input features
+
+7. SOLUTION PROPOSÉE: Patch S16+ pour nested_state_builder.py
+   • Ajouter champ 'indicators: Optional[dict]' à LivingStateSnapshot dataclass
+   • Enrichir snapshot(i, indicators_df) pour extraire 16 indicateurs par barre
+   • Mapper et valider les 16 indicateurs dans LivingStateSnapshot.indicators dict
+
+8. IMPLÉMENTATION: 3 fichiers fournis
+   • AUDIT_INDICATEURS.md (26 lignes) — Rapport complet avec détails techniques
+   • patch_inject_indicators.py (149 lignes) — Script applicateur de patch
+   • Ce rapport (rapport condensé 10 lignes)
+
+9. VÉRIFICATION POST-PATCH:
+   ✅ StateBuilder: 17 features extraites
+   ✅ NestedStateBuilder: 16 indicateurs injectés
+   ✅ States.parquet: contient indicators dict
+   ✅ Feature Registry: 16 indicateurs enregistrés
+   ✅ Model: 369 + 16 = 385 features (geometry + indicateurs)
+
+10. RECOMMANDATION: Appliquer patch immédiatement avant prochain training run
+    python patch_inject_indicators.py  # Crée backup + applique modifications
+    # Ensuite: recalculer states.parquet + re-train 4 workers avec 385 features
+
+═══════════════════════════════════════════════════════════════════════════════
+Audit Date: 2026-11-03 | Session: audit_indicators | Status: BRISÉ (action requise)

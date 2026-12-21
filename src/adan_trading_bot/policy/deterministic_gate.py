@@ -1,129 +1,193 @@
+"""Deterministic Gate — Couche de sécurité entre PPO et exécution.
+
+Valide les décisions PPO avant de les envoyer à l'exchange :
+- EV nette > seuil minimum
+- SL structurel (sous dernier support 1h)
+- TP structurel (sous dernière résistance 1h)
+- Budget drawdown quotidien
+- Capital minimum
 """
-deterministic_gate.py — ADAN-System-One · Étapes 5 & 6 (Abstention & Direction)
-================================================================================
-
-Le gardien de l'abstention — le droit fondamental qui manquait à PPO :
-**0 à 5 trades par jour MAXIMUM**, jamais de sur-trading, jamais de gradient
-de punition pour le silence. Une opportunité n'est validée que si AUCUNE
-raison de ne pas agir n'existe.
-
-Chaîne de refus (workflow étape 5, dans l'ordre — premier refus gagne) :
-  1. integrity_ok == False          → HOLD (données corrompues)
-  2. quota journalier atteint (≥ 5) → HOLD (jamais de sur-trading)
-  3. cooldown actif                 → HOLD
-  4. anomalie détectée (JEV)        → HOLD
-  5. incertitude élevée (JEV)       → HOLD
-  6. EV nette ≤ 0 (géométrie, étape 7 déjà calculée)
-  7. régime incompatible (TRAP)     → HOLD
-
-Direction (étape 6) — SOUS CONTRAT SPOT STRICT (policy/market_contract.py) :
-  sweep_low_1h  (piège en-dessous) → BUY (entrée LONG)
-  sweep_high_1h (piège au-dessus)  → HOLD si flat (aucun SHORT en spot) ;
-                                     la sortie d'un long ouvert relève du
-                                     lifecycle manager (SELL_EXIT), pas du gate
-  ni l'un ni l'autre / les deux    → HOLD
-
-La probabilité P(win) vient du jugement calibré (system_one_core) ; la
-géométrie est validée par geometry_engine (étape 7) AVANT la décision finale.
-
-Référence : workflow étapes 5-6 + dev.md §ADAN-SYSTEM-ONE.
-"""
-
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import List, Optional
+from dataclasses import dataclass
+from typing import Optional, Tuple
 
-from .geometry_engine import TradeGeometry
-
-# ─── Constantes du gardien (workflow) ─────────────────────────────────────────
-MAX_TRADES_PER_DAY = 5          # quota journalier strict (jamais dépassé)
-P_ANOMALY_MAX = 0.35            # P(anomalie) au-delà → HOLD
-P_SWEEP_MIN = 0.50              # P(sweep confirmé) en dessous → HOLD
-REGIME_BLOCKED = "TRAP"         # régime TRAP → abstention structurelle
-P_REGIME_TRAP_MAX = 0.40        # si P(TRAP) > 0.40 → HOLD
+import numpy as np
 
 
-@dataclass(frozen=True)
-class GateDecision:
-    """Verdict du gardien : HOLD motivé ou GO avec direction."""
-    go: bool
-    direction: str                      # entry direction admitted by market contract, or 'NONE'
-    motif: str
-    checks: List[str] = field(default_factory=list)   # journal des filtres passés
-    action: str = "HOLD"                # BUY | HOLD (SELL_EXIT handled by lifecycle manager)
+@dataclass
+class OCOParams:
+    """Paramètres ordre OCO (One-Cancels-Other)."""
+    entry_price: float
+    sl_price: float
+    tp_price: float
+    size_usdt: float
+    horizon_bars: int
+    plan_id: str
 
 
-def evaluate(snapshot, judgment, geometry: TradeGeometry,
-             trades_today: int = 0, cooldown_active: bool = False) -> GateDecision:
-    """Évalue si l'état S_t + le jugement calibré + la géométrie autorisent
-    un trade. Retourne GateDecision(go, direction, motif, checks)."""
-    checks: List[str] = []
+@dataclass
+class Plan:
+    """Plan candidat (simplifié pour gate)."""
+    plan_id: str
+    sl_pct: float
+    tp_r: float
+    horizon: int
+    net_r_expected: float
+    entry_price: float
+    sl_price: float
+    tp_price: float
 
-    # 1. Intégrité des données (étape 2) — veto absolu
-    if not snapshot.integrity_ok:
-        return GateDecision(False, "NONE", "intégrité des données non prouvée", checks)
-    checks.append("integrity_ok")
 
-    # 2. Quota journalier — jamais de sur-trading
-    if trades_today >= MAX_TRADES_PER_DAY:
-        return GateDecision(False, "NONE",
-                            f"quota journalier atteint ({trades_today}/{MAX_TRADES_PER_DAY})", checks)
-    checks.append(f"quota {trades_today}/{MAX_TRADES_PER_DAY}")
+class DeterministicGate:
+    """Gate de validation déterministe."""
+    
+    def __init__(
+        self,
+        min_ev_r: float = 0.05,
+        max_daily_dd: float = 0.02,
+        min_capital_usdt: float = 20.0,
+        fees_rt: float = 0.004,
+    ):
+        """
+        Args:
+            min_ev_r: EV minimum en R pour valider un trade
+            max_daily_dd: Drawdown max quotidien (fraction du capital)
+            min_capital_usdt: Capital minimum requis
+            fees_rt: Frais round-trip (decimal)
+        """
+        self.min_ev_r = min_ev_r
+        self.max_daily_dd = max_daily_dd
+        self.min_capital_usdt = min_capital_usdt
+        self.fees_rt = fees_rt
+        self._daily_drawdown = 0.0  # Simplifié (devrait lire SQLite)
+    
+    def validate_decision(
+        self,
+        action: int,
+        plans: list[Plan],
+        state: dict,
+        balance_usdt: float,
+        last_support_1h: Optional[float] = None,
+        last_resistance_1h: Optional[float] = None,
+    ) -> Tuple[bool, Optional[OCOParams], str]:
+        """Valide une décision PPO.
+        
+        Args:
+            action: Index du plan (0..N-1) ou N pour HOLD
+            plans: Liste des plans candidats
+            state: État marché (dict)
+            balance_usdt: Solde USDT disponible
+            last_support_1h: Dernier pivot low 1h (None = skip check)
+            last_resistance_1h: Dernier pivot high 1h (None = skip check)
+        
+        Returns:
+            (execute, oco_params, reason)
+        """
+        HOLD_ACTION = len(plans)
+        
+        # HOLD toujours valide
+        if action == HOLD_ACTION:
+            return (False, None, "HOLD")
+        
+        # Plan invalide
+        if action < 0 or action >= len(plans):
+            return (False, None, f"ACTION_INVALID (action={action}, N_plans={len(plans)})")
+        
+        plan = plans[action]
+        
+        # Check 1: EV nette (net_r_expected déjà après frais dans dataset)
+        ev_net = plan.net_r_expected
+        if ev_net < self.min_ev_r:
+            return (False, None, f"EV_TOO_LOW (ev={ev_net:.3f}R < {self.min_ev_r}R)")
+        
+        # Check 2: SL structurel (doit être SOUS le dernier support)
+        if last_support_1h is not None:
+            if plan.sl_price > last_support_1h:
+                return (False, None, f"SL_NOT_STRUCTURAL (sl={plan.sl_price:.2f} > support={last_support_1h:.2f})")
+        
+        # Check 3: TP structurel
+        if last_resistance_1h is not None:
+            if plan.tp_price >= last_resistance_1h:
+                return (False, None, f"TP_NOT_STRUCTURAL (tp={plan.tp_price:.2f} >= resistance={last_resistance_1h:.2f})")
+        
+        # Check 4: Budget drawdown
+        if self._daily_drawdown >= self.max_daily_dd:
+            return (False, None, f"MAX_DD_REACHED (dd={self._daily_drawdown:.3f} >= {self.max_daily_dd})")
+        
+        # Check 5: Capital minimum
+        if balance_usdt < self.min_capital_usdt:
+            return (False, None, f"CAPITAL_TOO_LOW (balance={balance_usdt:.2f} < {self.min_capital_usdt})")
+        
+        # Calcul size (Kelly simple : risque 1% du capital)
+        risk_pct = 0.01
+        size_usdt = (balance_usdt * risk_pct) / plan.sl_pct
+        
+        oco = OCOParams(
+            entry_price=plan.entry_price,
+            sl_price=plan.sl_price,
+            tp_price=plan.tp_price,
+            size_usdt=round(size_usdt, 2),
+            horizon_bars=plan.horizon,
+            plan_id=plan.plan_id,
+        )
+        
+        return (True, oco, f"APPROVED (ev={ev_net:.3f}R, size={size_usdt:.2f}USDT)")
 
-    # 3. Cooldown
-    if cooldown_active:
-        return GateDecision(False, "NONE", "cooldown actif", checks)
-    checks.append("cooldown écoulé")
 
-    # 4. Anomalie détectée par le JEV
-    p_anomaly = judgment.noul.get("anomalie_donnees", 0.0)
-    if p_anomaly > P_ANOMALY_MAX:
-        return GateDecision(False, "NONE",
-                            f"anomalie probable (P={p_anomaly:.2f} > {P_ANOMALY_MAX})", checks)
-    checks.append(f"anomalie P={p_anomaly:.2f}")
+# ============================================================================
+# SMOKE TEST
+# ============================================================================
 
-    # 5. Régime TRAP (marché piège) — abstention structurelle
-    p_trap = judgment.choice.get("regime", {}).get(REGIME_BLOCKED, 0.0)
-    if p_trap > P_REGIME_TRAP_MAX:
-        return GateDecision(False, "NONE",
-                            f"régime TRAP dominant (P={p_trap:.2f})", checks)
-    checks.append(f"régime TRAP P={p_trap:.2f}")
-
-    # 6. Géométrie économiquement viable (déjà validée à l'étape 7)
-    if not geometry.viable:
-        return GateDecision(False, "NONE",
-                            f"géométrie refusée : {geometry.motif_refus}", checks)
-    checks.append(f"EV nette {geometry.ev_nette_r:+.3f}R")
-
-    # ── Étape 6 : DIRECTION ──────────────────────────────────────────────────
-    p_sweep_ok = judgment.noul.get("sweep_confirme", 0.0)
-    from .market_contract import load_market_contract
-    market = load_market_contract()
-    direction = "NONE"
-    if snapshot.sweep_high_1h and not snapshot.sweep_low_1h:
-        candidate = "SHORT"          # piège au-dessus
-        if candidate not in market.entry_directions:
-            return GateDecision(False, "NONE", f"sweep haut : SHORT interdit en {market.market} → HOLD", checks)
-        direction = candidate
-    elif snapshot.sweep_low_1h and not snapshot.sweep_high_1h:
-        direction = "LONG"           # piège en-dessous → on achète la réintégration
-
-    if direction == "NONE":
-        return GateDecision(False, "NONE",
-                            "aucun sweep directionnel exploitable", checks)
-    if p_sweep_ok < P_SWEEP_MIN:
-        return GateDecision(False, "NONE",
-                            f"sweep non confirmé par le JEV (P={p_sweep_ok:.2f} < {P_SWEEP_MIN})",
-                            checks)
-    checks.append(f"sweep confirmé P={p_sweep_ok:.2f}")
-
-    # Cohérence direction demandée / direction détectée
-    if geometry.direction != direction:
-        return GateDecision(False, "NONE",
-                            f"incohérence direction géométrie ({geometry.direction}) "
-                            f"vs signal ({direction})", checks)
-
-    return GateDecision(True, direction,
-                        f"opportunité validée (BUY {direction}, EV {geometry.ev_nette_r:+.3f}R)",
-                        checks, action="BUY")
+if __name__ == "__main__":
+    gate = DeterministicGate(min_ev_r=0.05, max_daily_dd=0.02)
+    
+    # Plan valide (SL sous support)
+    plan_valid = Plan(
+        plan_id="test_001",
+        sl_pct=0.02,
+        tp_r=1.5,
+        horizon=144,
+        net_r_expected=0.15,
+        entry_price=50000.0,
+        sl_price=47500.0,  # Sous support 48000
+        tp_price=51500.0,  # Sous résistance 52000
+    )
+    
+    # Plan EV trop faible
+    plan_low_ev = Plan(
+        plan_id="test_002",
+        sl_pct=0.05,
+        tp_r=1.0,
+        horizon=144,
+        net_r_expected=0.02,
+        entry_price=50000.0,
+        sl_price=47500.0,
+        tp_price=52500.0,
+    )
+    
+    plans = [plan_valid, plan_low_ev]
+    state = {}
+    balance = 100.0
+    
+    # Test HOLD
+    ok, oco, reason = gate.validate_decision(2, plans, state, balance)
+    assert not ok and reason == "HOLD"
+    print("✅ Test HOLD: PASS")
+    
+    # Test plan valide (SL sous support, TP sous résistance)
+    ok, oco, reason = gate.validate_decision(0, plans, state, balance, last_support_1h=48000.0, last_resistance_1h=52000.0)
+    assert ok and oco is not None
+    print(f"✅ Test plan valide: PASS ({reason})")
+    
+    # Test EV trop faible
+    ok, oco, reason = gate.validate_decision(1, plans, state, balance)
+    assert not ok and "EV_TOO_LOW" in reason
+    print(f"✅ Test EV faible: PASS ({reason})")
+    
+    # Test SL non structurel (SL au-dessus du support)
+    ok, oco, reason = gate.validate_decision(0, plans, state, balance, last_support_1h=47000.0)
+    assert not ok and "SL_NOT_STRUCTURAL" in reason
+    print(f"✅ Test SL non structurel: PASS ({reason})")
+    
+    print("\n✅ Tous les tests passent")

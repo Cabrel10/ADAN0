@@ -45,10 +45,11 @@ class GroupLayout:
     seq_lags: int
     c1h: tuple
     c4h: tuple
+    ind: tuple          # indicators: ind_5m.*, ind_1h.*, ind_4h.* (48 total)
 
     @property
     def names(self):
-        return self.bar + tuple(n for n in self.seq) + self.c1h + self.c4h
+        return self.bar + tuple(n for n in self.seq) + self.c1h + self.c4h + self.ind
 
 
 def build_layout(admitted_names, availability_contract):
@@ -66,17 +67,19 @@ def build_layout(admitted_names, availability_contract):
             availability_contract.require(n)
         except FeatureAvailabilityError as error:
             raise PerceptionContractError(f'Not admitted by availability contract: {n}') from error
-    bar, c1h, c4h, seq = [], [], [], {}
+    bar, c1h, c4h, ind, seq = [], [], [], [], {}
     for n in names:
         m = re.fullmatch(r'seq_5m\.lag_(\d+)\.(\w+)', n)
         if m and m[2] in SEQ_FIELDS:
             seq[(int(m[1]), m[2])] = n
-        elif n.startswith('bar_5m.'):
+        elif n.startswith(('bar_5m.', 'candle_shapes_5m.')):
             bar.append(n)
-        elif n.startswith('c1h.'):
+        elif n.startswith(('c1h.', 'shape_1h_forming.', 'shape_1h_prev.')) or n == 'slope_1h_8':
             c1h.append(n)
-        elif n.startswith('c4h.'):
+        elif n.startswith(('c4h.', 'shape_4h_forming.', 'shape_4h_prev.', 'range_ctx_4h.')) or n in ('slope_4h_6', 'slope_sign_agreement', 'range_pos_4h', 'range_pos_24h'):
             c4h.append(n)
+        elif n.startswith(('ind_5m.', 'ind_1h.', 'ind_4h.')):
+            ind.append(n)
         else:
             raise PerceptionContractError(f'Admitted name without semantic group: {n}')
     lags = sorted({k[0] for k in seq})
@@ -88,7 +91,7 @@ def build_layout(admitted_names, availability_contract):
     if 'bar_5m.close' not in bar or 'c1h.running_vol' not in c1h:
         raise PerceptionContractError('Normalization anchors close_t / running_vol_1h must be admitted')
     ordered_seq = tuple(seq[(l, f)] for l in lags for f in SEQ_FIELDS)
-    layout = GroupLayout(tuple(bar), ordered_seq, len(lags), tuple(c1h), tuple(c4h))
+    layout = GroupLayout(tuple(bar), ordered_seq, len(lags), tuple(c1h), tuple(c4h), tuple(ind))
     if sorted(layout.names) != sorted(names):
         raise PerceptionContractError('Group partition is not exact')
     return layout
@@ -122,7 +125,7 @@ def encode_state(layout, values):
     vol_ref = max(float(values['c1h.running_vol']), 1e-12)
     norm = lambda group: np.array([_normalize(n, values[n], close, vol_ref) for n in group], dtype=np.float32)
     seq = norm(layout.seq).reshape(layout.seq_lags, len(SEQ_FIELDS))[::-1].copy()  # oldest -> newest
-    return {'bar': norm(layout.bar), 'seq': seq, 'c1h': norm(layout.c1h), 'c4h': norm(layout.c4h)}
+    return {'bar': norm(layout.bar), 'seq': seq, 'c1h': norm(layout.c1h), 'c4h': norm(layout.c4h), 'ind': norm(layout.ind)}
 
 
 def encode_plan(plan_row, portfolio_context, market_contract=None):
@@ -167,6 +170,7 @@ class GroupScalarEncoder(nn.Module):
 
     def __init__(self, n_vars, edge_index, dim):
         super().__init__()
+        self.bn = nn.BatchNorm1d(n_vars)  # normalize per-feature to fix scale heterogeneity
         self.value = nn.Linear(1, dim)
         self.identity = nn.Embedding(n_vars, dim)
         self.self_lin = nn.Linear(dim, dim)
@@ -175,6 +179,7 @@ class GroupScalarEncoder(nn.Module):
         self.out = nn.Sequential(nn.LayerNorm(dim), nn.GELU())
 
     def forward(self, x):                       # x: (B, n_vars)
+        x = self.bn(x)  # z-score normalization per feature
         h = self.value(x.unsqueeze(-1)) + self.identity.weight.unsqueeze(0)
         msg = torch.zeros_like(h)
         if self.edge_index.shape[1]:
@@ -185,43 +190,117 @@ class GroupScalarEncoder(nn.Module):
 
 
 class TemporalEncoder(nn.Module):
-    """Causal 1D CNN over the 5m sequence (oldest -> newest)."""
+    """Causal 1D CNN over the 5m sequence (oldest -> newest).
+    4 layers with dilations [1,2,4,8] → receptive field = 31 bars (88% of 35 bars).
+
+    Alignment contract (fixed 2026-11-04): strict CAUSAL left padding
+    P=(K-1)*d is applied manually before every conv, conv modules carry
+    padding=0, and the sequence length L is preserved at EVERY layer.
+    The previous implementation padded symmetrically with padding=2d and
+    trimmed [..., :-2d] cumulatively, shifting the final x[..., -1] by
+    ~4 bars: the network could not see the most recent candles (slot 34/33
+    grafts measured |dp| = 0.0 exactly). Now x[..., -1] IS bar t and its
+    receptive field covers lags 0..30."""
 
     def __init__(self, channels, dim):
         super().__init__()
         self.conv = nn.Sequential(
-            nn.Conv1d(channels, dim, 3, padding=2), nn.GELU(),
-            nn.Conv1d(dim, dim, 3, padding=2, dilation=2), nn.GELU())
-        self.trim = (2, 4)
+            nn.Conv1d(channels, dim, 3), nn.GELU(),
+            nn.Conv1d(dim, dim, 3, dilation=2), nn.GELU(),
+            nn.Conv1d(dim, dim, 3, dilation=4), nn.GELU(),
+            nn.Conv1d(dim, dim, 3, dilation=8), nn.GELU())
+        # (kernel-1) * dilation = causal left pad per layer; K=3 here.
+        self.dilations = (1, 2, 4, 8)
 
     def forward(self, seq):                     # (B, L, C)
         x = seq.transpose(1, 2)
-        x = self.conv[1](self.conv[0](x)[..., :-self.trim[0]])
-        x = self.conv[3](self.conv[2](x)[..., :-self.trim[1]])
-        return x[..., -1]                       # last causal step
+        for i, d in enumerate(self.dilations):
+            x = nn.functional.pad(x, (2 * d, 0))  # CAUSAL: left only
+            x = self.conv[2 * i](x)
+            x = self.conv[2 * i + 1](x)           # GELU
+        return x[..., -1]                       # strictly bar t
 
 
 class GroupedRelationalPerception(nn.Module):
-    def __init__(self, layout, graph, availability_contract, dim=64, z_dim=128, heads=4):
+    PERCEPTION_VERSION = "film_cascade_v3_residual_fix"
+    # Diagnostic control arm ONLY: pre-residual cascade (z5m FiLM-modulated inside
+    # cascade_proj). Distinct version string so PlanModel's strict guard can never
+    # admit it for live decisions — it exists to measure what the residual fix changes.
+    V2_LEGACY_VERSION = "film_cascade_v2_film_mod_legacy"
+
+    def __init__(self, layout, graph, availability_contract, dim=64, z_dim=128, heads=4, flat: bool = False,
+                 variant: str = "v3_residual"):
         super().__init__()
         self.layout = layout
+        self.flat = bool(flat)
+        if variant not in ("v3_residual", "v2_film_legacy"):
+            raise ValueError(f"Unknown perception variant: {variant}")
+        self.variant = variant
+        self.perception_version = "flat_v1" if self.flat else (
+            self.PERCEPTION_VERSION if self.variant == "v3_residual" else self.V2_LEGACY_VERSION)
         self.bar = GroupScalarEncoder(len(layout.bar), group_edge_index(graph, availability_contract, layout.bar), dim)
         self.c1h = GroupScalarEncoder(len(layout.c1h), group_edge_index(graph, availability_contract, layout.c1h), dim)
         self.c4h = GroupScalarEncoder(len(layout.c4h), group_edge_index(graph, availability_contract, layout.c4h), dim)
+        self.ind = GroupScalarEncoder(len(layout.ind), group_edge_index(graph, availability_contract, layout.ind), dim)
         self.seq = TemporalEncoder(len(SEQ_FIELDS), dim)
-        self.group_id = nn.Embedding(4, dim)
-        self.attn = nn.MultiheadAttention(dim, heads, batch_first=True)
-        self.norm = nn.LayerNorm(dim)
+        if self.flat:
+            self.group_id = nn.Embedding(4, dim)
+            self.attn = nn.MultiheadAttention(dim, heads, batch_first=True)
+            self.norm = nn.LayerNorm(dim)
+        else:
+            # Cascade hiérarchique FiLM: z4h -> (γ,β)_1h sur z1h -> z1h_mod -> (γ,β)_5m sur z5m -> décision
+            self.film_4h_to_1h = nn.Sequential(nn.Linear(dim, 2 * dim), nn.GELU(), nn.Linear(2 * dim, 2 * dim))
+            self.norm_1h = nn.LayerNorm(dim)
+            self.film_1h_to_5m = nn.Sequential(nn.Linear(dim, 2 * dim), nn.GELU(), nn.Linear(2 * dim, 2 * dim))
+            self.fuse_5m = nn.Sequential(nn.Linear(2 * dim, dim), nn.LayerNorm(dim), nn.GELU())
+            self.norm_5m = nn.LayerNorm(dim)
+            self.cascade_proj = nn.Sequential(nn.Linear(4 * dim, dim), nn.LayerNorm(dim), nn.GELU())
+            # Regularisation (decision 2026-11-04): CASCADE run overfit violently
+            # from step 2000 on (val NLL 0.846 -> 1.232). 0.15 dropout between the
+            # state representation and the plan-conditioned heads; weight_decay
+            # 1e-4 is the trainer default. Train-time only (nn.Dropout gates on
+            # self.training, inference untouched).
+            self.dropout = nn.Dropout(0.15)
         self.film = nn.Sequential(nn.Linear(len(PLAN_FIELDS) + len(PORTFOLIO_FIELDS), 2 * dim), nn.GELU(),
                                   nn.Linear(2 * dim, 2 * dim))
         self.head = nn.Sequential(nn.Linear(dim, z_dim), nn.LayerNorm(z_dim), nn.GELU())
 
-    def forward(self, bar, seq, c1h, c4h, plan, portfolio):
+    def forward(self, bar, seq, c1h, c4h, ind, plan, portfolio):
         if not torch.all(plan[:, 0] == 1):
             raise PerceptionContractError("SPOT perception admits LONG plans only")
-        tokens = torch.stack([self.bar(bar), self.seq(seq), self.c1h(c1h), self.c4h(c4h)], dim=1)
-        tokens = tokens + self.group_id.weight.unsqueeze(0)
-        attended, _ = self.attn(tokens, tokens, tokens)
-        pooled = self.norm(tokens + attended).mean(dim=1)
+        pooled = self.state_z(bar, seq, c1h, c4h, ind)
+        pooled = self.dropout(pooled)
         gamma, beta = self.film(torch.cat([plan, portfolio], dim=-1)).chunk(2, dim=-1)
-        return self.head((1 + gamma) * pooled + beta)
+        return self.head((1.0 + gamma) * pooled + beta)
+
+    def state_z(self, bar, seq, c1h, c4h, ind):
+        """Pre-FiLM state representation — the single source of truth for pooling.
+
+        Diagnostics (selection_test.state_pooled, positional probe) call this
+        directly instead of duplicating the cascade; before 2026-11-04 their
+        private copy missed the `ind` group and used the FiLM-modulated z5m
+        where the v3 branch feeds the PURE z5m."""
+        z_bar = self.bar(bar)
+        z_seq = self.seq(seq)
+        z1h = self.c1h(c1h)
+        z4h = self.c4h(c4h)
+        z_ind = self.ind(ind)
+        if self.flat:
+            tokens = torch.stack([z_bar, z_seq, z1h, z4h, z_ind], dim=1)
+            tokens = tokens + self.group_id.weight.unsqueeze(0)
+            attended, _ = self.attn(tokens, tokens, tokens)
+            return self.norm(tokens + attended).mean(dim=1)
+        # 1) z4h -> (gamma_1h, beta_1h) sur z1h -> z1h_mod
+        gamma_1h, beta_1h = self.film_4h_to_1h(z4h).chunk(2, dim=-1)
+        z1h_mod = self.norm_1h((1.0 + gamma_1h) * z1h + beta_1h)
+        # 2) z5m fusion (bar + seq)
+        z5m = self.fuse_5m(torch.cat([z_bar, z_seq], dim=-1))
+        # 3) FiLM optionnel 1h->5m (gardé pour compatibilité gradient)
+        gamma_5m, beta_5m = self.film_1h_to_5m(z1h_mod).chunk(2, dim=-1)
+        z5m_modulated = self.norm_5m((1.0 + gamma_5m) * z5m + beta_5m)
+        # 4) Aiguillage v2/v3 : le bras contrôle CONSUMER l'ancien schéma
+        #    z5m FiLM-modulé dans cascade_proj (archi exacte d'avant 9d1da39) ;
+        #    le v3 résiduel expose z5m PUR + z1h_mod + z4h + z_ind.
+        if self.variant == "v2_film_legacy":
+            return self.cascade_proj(torch.cat([z4h, z1h_mod, z5m_modulated, z_ind], dim=-1))
+        return self.cascade_proj(torch.cat([z4h, z1h_mod, z5m, z_ind], dim=-1))

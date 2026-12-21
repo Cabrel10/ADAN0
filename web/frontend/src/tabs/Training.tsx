@@ -51,6 +51,7 @@ export default function Training() {
 
   const { data: collapse } = usePoll(api.collapse, 5000);
   const { data: logd } = usePoll(() => api.log(200), 4000);
+  const { data: status } = usePoll(api.status, 4000);
 
   const last = rows[rows.length - 1];
   const histoData =
@@ -160,7 +161,15 @@ export default function Training() {
         </Panel>
       </div>
 
-      <Panel title="Console live — train_v4_500k.log">
+      <Panel
+        title={
+          status?.process.kind === "system_one_h864_oof"
+            ? "Console S1 72h / h864 — 3000 updates"
+            : status?.process.kind === "system_one_pytorch"
+            ? "Console System-One PyTorch"
+            : "Console live — run récent détecté"
+        }
+      >
         <pre className="text-[10px] leading-relaxed max-h-72 overflow-auto bg-black/40 rounded p-2">
           {(logd?.lines ?? ["(en attente du log…)"]).slice(-120).map((l, i) => (
             <div

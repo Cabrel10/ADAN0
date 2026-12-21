@@ -59,6 +59,32 @@ from adan_trading_bot.features.feature_registry import (
     get_feature_registry,
 )
 
+# Deterministic TRAIN-only qualification window. The previous 2017-08-18 slice
+# predates dense BTCUSDT candles: its six qualification snapshots now fail the
+# strict 12-shape Phase-R integrity rule, which silently made training impossible.
+# Snapshot and inference MUST use the same window (edge indices depend on it).
+GRAPH_WINDOW_START = '2018-01-01'
+GRAPH_WINDOW_BARS = 600
+
+
+def load_graph_window(parquet: str | None = None):
+    import pandas as pd
+    from adan_trading_bot.offline.labeler_mfe_mae import PARQUET
+    start = pd.Timestamp(GRAPH_WINDOW_START)
+    # Load OHLCV + all available indicators (NestedStateBuilder needs these)
+    indicators = ["ema_20_ratio", "macdh_12_26_9", "rsi_14", "adx_14", "di_delta",
+                  "atr_pct", "bb_percent_b_20_2", "obv_slope", "volume_ratio_20",
+                  "volatility_ratio_14_50", "fib_ratio", "price_action", "vwap_ratio",
+                  "market_structure", "bb_width_20_2", "log_return"]
+    cols_to_load = ['open', 'high', 'low', 'close', 'volume'] + indicators
+    raw = pd.read_parquet(parquet or PARQUET, columns=cols_to_load,
+                          filters=[('timestamp', '>=', start),
+                                   ('timestamp', '<', start + pd.Timedelta(days=3))])
+    window = raw.iloc[:GRAPH_WINDOW_BARS]
+    if len(window) < GRAPH_WINDOW_BARS:
+        raise ValueError('Graph window incomplete')
+    return window
+
 
 class EdgeType(str, Enum):
     DERIVED_FROM = "derived_from"
@@ -297,7 +323,7 @@ class RelationGraph:
         if not np.isfinite(frame[["open", "high", "low", "close", "volume"]].to_numpy()).all() or (np.diff(ns) != 300_000_000_000).any():
             raise ValueError("Continuous finite 5m window required")
         builder = NestedStateBuilder(frame)
-        decisions = [192, 203, 239, 288, 347, 503]
+        decisions = [347, 360, 400, 440, 480, 503]
         snapshots = [builder.snapshot(i) for i in decisions]
         values = [availability_contract.materialize(s) for s in snapshots]
         raw_bar_fields = {"open", "high", "low", "close", "volume"}

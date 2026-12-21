@@ -8,19 +8,21 @@ from adan_trading_bot.policy.geometry_engine import PlanCandidate
 from adan_trading_bot.offline.labeler_mfe_mae import compute_plan_outcomes
 
 from adan_trading_bot.policy.market_contract import load_market_contract, MarketContractError
+from adan_trading_bot.offline.h864_plan_contract import read_authorized_parquet
 FEE = load_market_contract().cost_rt
-FIELDS = ['Y_WIN','Y_TP_FIRST','Y_SL_FIRST','MFE','MAE','TIME_TO_TP','TIME_TO_SL','NET_RETURN','TIMEOUT']
+FIELDS = ['Y_WIN','Y_TP_FIRST','Y_SL_FIRST','MFE_TRADE','MAE_TRADE',
+          'MFE_48H','DRAWDOWN_48H','TIME_TO_TP','TIME_TO_SL','NET_RETURN','TIMEOUT']
 
 
 def naive(frame, i, plan, fee):
     entry = float(frame.open.iloc[i + 1]); short = plan.direction == 'SHORT'
     stop = entry * (1 + plan.sl_pct if short else 1 - plan.sl_pct)
     target = entry * (1 - plan.sl_pct * plan.tp_r if short else 1 + plan.sl_pct * plan.tp_r)
-    mfe = mae = 0.; t_tp = t_sl = 0
+    favorable = []; adverse = []; t_tp = t_sl = 0
     for j in range(i + 1, i + plan.horizon + 1):
         hi, lo = float(frame.high.iloc[j]), float(frame.low.iloc[j])
-        mfe = max(mfe, (entry - lo if short else hi - entry) / entry)
-        mae = max(mae, (hi - entry if short else entry - lo) / entry)
+        favorable.append((entry - lo if short else hi - entry) / entry)
+        adverse.append((hi - entry if short else entry - lo) / entry)
         if t_tp == 0 and (lo <= target if short else hi >= target): t_tp = j - i
         if t_sl == 0 and (hi >= stop if short else lo <= stop): t_sl = j - i
     sl = int(t_sl != 0 and (t_tp == 0 or t_sl <= t_tp))
@@ -36,7 +38,10 @@ def naive(frame, i, plan, fee):
         exit_price = max(stop, open_at_stop) if short else min(stop, open_at_stop)
     gross = (entry - exit_price if short else exit_price - entry) / (entry * plan.sl_pct)
     net = gross - fee / plan.sl_pct
-    return dict(Y_WIN=int(net > 0), Y_TP_FIRST=tp, Y_SL_FIRST=sl, MFE=mfe, MAE=mae,
+    exit_bar = t_tp if tp else (t_sl if sl else plan.horizon)
+    return dict(Y_WIN=int(net > 0), Y_TP_FIRST=tp, Y_SL_FIRST=sl,
+                MFE_TRADE=max(favorable[:exit_bar]), MAE_TRADE=max(adverse[:exit_bar]),
+                MFE_48H=max(favorable), DRAWDOWN_48H=max(adverse),
                 TIME_TO_TP=t_tp, TIME_TO_SL=t_sl, NET_RETURN=net, TIMEOUT=int(timeout))
 
 
@@ -70,7 +75,10 @@ class PlanLabelTests(unittest.TestCase):
         data.iloc[305,data.columns.get_loc('high')]=120
         row=self.compare(data,[300],[PlanCandidate('LONG',.012,3.5,horizon=12)])[0]
         self.assertEqual(row['Y_SL_FIRST'],1);self.assertEqual(row['TIME_TO_TP'],5)
-        self.assertEqual(row['MFE'],.2);self.assertEqual(row['Y_WIN'],0)
+        self.assertEqual(row['MFE_48H'],.2)
+        self.assertAlmostEqual(row['MFE_TRADE'],.002,places=12)
+        self.assertAlmostEqual(row['MAE_TRADE'],.012,places=12)
+        self.assertEqual(row['Y_WIN'],0)
 
     def test_profitable_timeout_win_is_not_tp_first(self):
         data=frame();data.iloc[312,data.columns.get_loc('close')]=101
@@ -131,8 +139,7 @@ def validate_real_train(n=1000, seed=1729):
     from adan_trading_bot.offline.labeler_mfe_mae import PARQUET
     if n <= 0 or n > 20000:
         raise ValueError('Positive real sample count <=20000 required')
-    source = pd.read_parquet(PARQUET, columns=['open','high','low','close','volume'])
-    train = source[(source.index >= '2017-01-01') & (source.index < '2022-01-01')]
+    train = read_authorized_parquet(PARQUET, 'train')[['open','high','low','close','volume']]
     rng = np.random.default_rng(seed); remaining = n
     errors = {field: 0 for field in FIELDS}; maxima = {field: 0. for field in FIELDS}
     examples, timestamps, all_rows, windows = [], [], [], []
@@ -155,7 +162,7 @@ def validate_real_train(n=1000, seed=1729):
             for field in FIELDS:
                 actual,expected=float(row[field]),float(truth[field])
                 delta=abs(actual-expected);maxima[field]=max(maxima[field],delta)
-                same=actual==expected if field not in ('MFE','MAE','NET_RETURN') else np.isclose(actual,expected,atol=1e-12,rtol=0)
+                same=actual==expected if field not in ('MFE_TRADE','MAE_TRADE','MFE_48H','DRAWDOWN_48H','NET_RETURN') else np.isclose(actual,expected,atol=1e-12,rtol=0)
                 if not same:
                     errors[field]+=1
                     if len(examples)<20:examples.append({'field':field,'entry':str(row['entry_timestamp']),'actual':actual,'reference':expected})

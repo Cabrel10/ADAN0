@@ -1,0 +1,74 @@
+═══════════════════════════════════════════════════════════════════════════════
+INSTRUCTIONS FINALES - TRAINING V3 (film_cascade_v3_residual_fix)
+═══════════════════════════════════════════════════════════════════════════════
+
+## CE QUI EST PRÊT
+
+✅ Architecture V3 corrigée (commit 9d1da39)
+✅ Datasets régénérés (horizons 144/288)
+✅ Sonde Ridge prouve: ΔR² > +0.50 (info encodée)
+✅ Script de lancement prêt
+
+## LANCER LE TRAINING
+
+```bash
+cd /home/ubuntu/webapp/MORNINGSTAR/ADAN0
+./launch_training_v3.sh
+```
+
+Ou manuellement:
+
+```bash
+cd /home/ubuntu/webapp/MORNINGSTAR/ADAN0
+export PYTHONPATH=/home/ubuntu/webapp/MORNINGSTAR/ADAN0/src
+
+nohup /home/ubuntu/webapp/MORNINGSTAR/miniconda3/envs/trading_env/bin/python -u \
+  src/adan_trading_bot/offline/train_plan_system_one.py \
+  --train data/plan_dataset/train_v2_stride7 \
+  --val data/plan_dataset/val_v2_stride7 \
+  --steps 10000 \
+  --batch 96 \
+  --lr 3e-4 \
+  --eval-every 1000 \
+  --ckpt-every 2500 \
+  --seed 1729 \
+  --out models/plan_v3_residual_fix/cascade_seed1729 \
+  > /tmp/train_v3_local.log 2>&1 &
+
+echo $! > /tmp/train_v3_local.pid
+```
+
+## MONITORING
+
+```bash
+# Voir logs en temps réel
+tail -f /tmp/train_v3_local.log
+
+# Vérifier processus
+ps -p $(cat /tmp/train_v3_local.pid)
+
+# Voir dernières lignes
+tail -50 /tmp/train_v3_local.log
+```
+
+## DURÉE
+
+10K steps sur CPU: 3-4 heures
+
+## APRÈS TRAINING
+
+Test de masquage (CRITIQUE):
+
+```bash
+PYTHONPATH=src python scripts/auto/masking_test.py \
+  --split val \
+  --checkpoint models/plan_v3_residual_fix/cascade_seed1729/best_calibrated.pt
+```
+
+✅ SUCCÈS si: ΔNL > +0.02 (branches 1h/4h utilisées)
+❌ ÉCHEC si: ΔNL < +0.005 (toujours mortes)
+
+Si succès → Régénérer datasets (stride=1, 50k états) et training 50K sur Colab
+Si échec → Implémenter vraie cross-attention multi-tokens
+
+═══════════════════════════════════════════════════════════════════════════════

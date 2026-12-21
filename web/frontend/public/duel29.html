@@ -1,0 +1,39 @@
+<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ADAN · Duel 29</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:22px;max-width:1140px;color:#edf4ff;background:#07111e;font:15px system-ui;font-variant-numeric:tabular-nums}section,article{background:#102033;border:1px solid #243a51;padding:18px;border-radius:15px;margin:12px 0}header,.line{display:flex;justify-content:space-between;align-items:center;gap:9px;flex-wrap:wrap}header{color:#62dfbd;font-weight:bold}a{color:#85bcff}h1{font-size:28px;margin-bottom:7px}h2{font-size:18px;margin:3px 0 12px}small,p{color:#acc0d7;font-size:13px;line-height:1.6}strong{display:block;font-size:26px;padding:9px 0}.line{padding:8px 0;border-top:1px solid #24394e;font-size:13px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}article{border-top:3px solid var(--color)}b{color:var(--color,#65dfbe)}.warn{color:#ffb466}svg{width:100%;display:block;min-width:540px}.chart{overflow-x:auto}#state{color:#65dfbe}#positions:empty{display:none} @media(max-width:740px){.grid{grid-template-columns:1fr;gap:0}body{padding:12px}article,section{padding:14px}article{margin:5px 0}}
+</style><header>ADAN　/　DUEL 29　·　SPOT SIMULÉ<a href="/paper-a4.html">Graphique A4 ↗</a></header>
+<h1>Trois portefeuilles virtuels</h1><p>20,50 $ chacun · Aucune connexion à un compte de trading · Heures de Douala</p>
+<section><h2 id="state">Connexion…</h2><div id="schedule"></div></section><div class="grid" id="cards"></div>
+<section><h2>Capital depuis le départ commun</h2><div id="live" class="chart"></div><small>La comparaison commence au premier relevé commun. Les soldes restent propres à chaque portefeuille.</small></section>
+<section id="positions"></section><section><h2>Rejeu historique · juillet 2020 – décembre 2021</h2><p><b>A4+ Multi</b>　/　<span class="warn">R29 avec veto</span>　·　Coût aller-retour de 0,44 % · TRAIN</p><div class="chart" id="back"></div><div id="tests"></div><p>Le filtre R29 a écarté des gains importants. Ses décisions restent isolées. Les performances historiques ne garantissent aucun résultat futur.</p></section>
+<section><h2>Derniers événements simulés</h2><div id="events"></div></section>
+<script>
+const el=k=>document.getElementById(k),dt=t=>new Date(t*1000).toLocaleString('fr-FR',{timeZone:'Africa/Douala'}),num=v=>v.toFixed(2).replace('.',','),money=v=>num(v)+' $',line=(...v)=>'<div class="line">'+v.map(x=>'<span>'+x+'</span>').join('')+'</div>'
+const colors=['#82b6ff','#62dfbd','#ffb466'],names=['A4','A4+ Multi','R29'],labels=['Témoin · calendrier 25 %','Quotidien · sans tirage','Expérience · veto appris']
+async function read(url){try{let r=await fetch('/'+url+'.json?t='+Date.now(),{cache:'no-store'});if(r.ok)return await r.json()}catch{}}
+function graph(rows){
+ let all=rows.flat(),times=all.map(v=>v[0]),values=all.map(v=>v[1]),a=Math.min(...times),b=Math.max(...times)
+ if(!all.length||a===b)return '<p>En attente de deux relevés communs.</p>'
+ let min=Math.min(20.5,...values)-1,max=Math.max(20.5,...values)+1,x=t=>65+805*(t-a)/(b-a),y=v=>218-200*(v-min)/(max-min)
+ let g='<svg viewBox="0 0 892 260" fill="#afc4da" font-size="14">'
+ for(let i=0;i<5;i++){let v=min+i*(max-min)/4;g+='<path stroke="#263d54" d="M65 '+y(v)+'H875"/><text y="'+(y(v)+4)+'" x="0">'+num(v)+'</text>'}
+ for(let i=0;i<=4;i++){let t=a+i*(b-a)/4;g+='<text text-anchor="middle" x="'+(65+788*i/4)+'" y="247">'+(b-a<86400?dt(t).slice(-8,-3):dt(t).slice(0,10))+'</text>'}
+ rows.forEach((r,i)=>{if(r.length)g+='<polyline fill="none" stroke="'+colors[i]+'" stroke-width="2.5" points="'+r.map(([t,v])=>x(t)+','+y(v)).join(' ')+'"/>'})
+ return g+'</svg>'
+}
+async function update(){
+ let [a,p,z]=await Promise.all(['a4paper','progress29','duel29'].map(read))
+ if(!p){el('state').textContent='Statut indisponible';return}
+ el('state').textContent=p.stage
+ el('schedule').innerHTML=line('Périodes terminées · '+p.folds.length+' / 6','Ajustement prévu · '+dt(p.target))+'<small>Dernier changement · '+dt(p.updated)+'　/　'+(z?'Prochain contrôle · '+dt(z.next):'Attente du lancement des deux portefeuilles')+'</small>'
+ const accounts=[a,z?.accounts.Multi,z?.accounts.R29]
+ el('cards').innerHTML=accounts.map((d,i)=>'<article style="--color:'+colors[i]+'"><b>'+names[i]+'</b><br><small>'+labels[i]+'</small>'+(d?'<strong>'+money(d.equity)+'</strong>'+line(d.action,d.reason)+line('Cycles · '+d.cycles,'Crédits · '+(d.credits??(3-d.releases.length-Number(!!d.pos)))+'/3')+line('Repli mensuel',num((d.md??d.monthdd)*100)+' %')+'<small class="'+(Date.now()/1000-d.last>120?'warn':'')+'">'+(Date.now()/1000-d.last>120?'Flux retardé · ':'')+dt(d.last)+'</small>':'<strong>—</strong><p>'+(!i||Date.now()/1000>p.target+300?'Données indisponibles':'Départ programmé')+'</p>')+'</article>').join('')
+ let common=accounts.every(Boolean)?Math.max(...accounts.map(d=>d.history[0]?.[0]||d.start)):Infinity
+ el('live').innerHTML=graph(accounts.map(d=>d?d.history.filter(v=>v[0]>=common):[]))
+ el('positions').innerHTML=accounts.slice(1).map((d,i)=>d?'<h2>'+names[i+1]+' · '+d.tier+'</h2>'+line(d.candidate||'—',d.check)+Object.entries(d.book).map(([s,q])=>line(s,'Entrée '+q.price.toPrecision(6),'SL '+q.stop.toPrecision(6),'Échéance '+dt(q.due))).join('')+d.free.map(t=>line('Crédit libéré le',dt(t))).join(''):'').join('')
+ el('events').innerHTML=accounts.flatMap((d,i)=>(d?.events||[]).map(e=>[e,i])).sort((u,v)=>v[0].time-u[0].time).slice(0,15).map(([e,i])=>line(dt(e.time),names[i],e.asset,e.action,e.reason,e.pnl==null?'':money(e.pnl))).join('')
+ el('tests').innerHTML=p.tests.filter(r=>r.cost===.44&&r.period==='Chain').map(r=>line(r.name,money(r.capital),r.cycles+' cycles','Repli max. '+num(r.dd*100)+' %')).join('')
+}
+read('curve29').then(v=>el('back').innerHTML=v?graph([[],v.Multi,v.R29]):'Graphique indisponible')
+update();setInterval(update,20000)
+</script></html>

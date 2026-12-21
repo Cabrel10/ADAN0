@@ -24,6 +24,10 @@ def bars(n=1200, seed=7):
 class GroupedPerceptionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # Reset global registry cache to ensure fresh load of updated JSON
+        import adan_trading_bot.features.feature_registry as registry_module
+        registry_module._GLOBAL_REGISTRY = None
+        
         cls.registry = get_feature_registry(); cls.contract = FeatureAvailabilityContract(cls.registry)
         cls.names = cls.contract.eligible_names(); cls.layout = build_layout(cls.names, cls.contract)
         data = bars()
@@ -33,9 +37,16 @@ class GroupedPerceptionTests(unittest.TestCase):
         cls.data = data
 
     def test_exact_partition_of_all_admitted_names(self):
-        self.assertEqual(len(self.layout.names), 283)
+        from adan_trading_bot.models.system_one_core import SYSTEM_ONE_9_FIELD_NAMES
+        # Layout now includes 48 ind features: 369 (original) + 48 (ind) = 417
+        self.assertEqual(len(self.layout.names), 417)
         self.assertEqual(sorted(self.layout.names), sorted(self.names))
-        self.assertEqual((len(self.layout.bar), self.layout.seq_lags, len(self.layout.c1h), len(self.layout.c4h)), (8, 35, 16, 14))
+        self.assertEqual((len(self.layout.bar), self.layout.seq_lags, len(self.layout.c1h), len(self.layout.c4h), len(self.layout.ind)), (68, 35, 27, 29, 48))
+        # Verify ind features exist
+        ind_count = sum(1 for n in self.layout.names if n.startswith('ind_'))
+        self.assertEqual(ind_count, 48)
+        for fname in SYSTEM_ONE_9_FIELD_NAMES:
+            self.assertIn(fname, self.layout.names)
 
     def test_unknown_or_config_or_label_names_rejected(self):
         for bad in ('config.agent.batch_size', 'y_win', 'rsi_14', 'c4h.atr_4h'):
@@ -106,6 +117,29 @@ class GroupedPerceptionTests(unittest.TestCase):
         z1 = model(t(enc['bar']), t(enc['seq']), t(enc['c1h']), t(enc['c4h']), p1, port)
         z2 = model(t(enc['bar']), t(enc['seq']), t(enc['c1h']), t(enc['c4h']), p2, port)
         self.assertGreater(float((z1 - z2).abs().max()), 1e-4)
+
+    def test_film_cascade_vs_flat_flag_and_hierarchy_sensitivity(self):
+        torch.manual_seed(1729)
+        cascade = GroupedRelationalPerception(self.layout, self.graph, self.contract, flat=False).eval()
+        torch.manual_seed(1729)
+        flat_model = GroupedRelationalPerception(self.layout, self.graph, self.contract, flat=True).eval()
+        self.assertFalse(cascade.flat)
+        self.assertTrue(flat_model.flat)
+        self.assertEqual(cascade.perception_version, 'film_cascade_v2')
+        self.assertEqual(flat_model.perception_version, 'flat_v1')
+        enc = encode_state(self.layout, self.contract.materialize(NestedStateBuilder(self.data).snapshot(400), self.names))
+        t = lambda a: torch.tensor(a).unsqueeze(0)
+        plan = torch.tensor([[1., .02, 3.5, .5, .1, .2]])
+        port = torch.tensor([[.8, .04, .8, 0.]])
+        zc = cascade(t(enc['bar']), t(enc['seq']), t(enc['c1h']), t(enc['c4h']), plan, port)
+        zf = flat_model(t(enc['bar']), t(enc['seq']), t(enc['c1h']), t(enc['c4h']), plan, port)
+        self.assertEqual(zc.shape, (1, 128))
+        self.assertEqual(zf.shape, (1, 128))
+        self.assertGreater(float((zc - zf).abs().max()), 1e-4)
+        # Perturbing 4h context cascades into 1h_mod and 5m_mod
+        c4h_pert = t(enc['c4h']) + 0.5
+        zc_pert = cascade(t(enc['bar']), t(enc['seq']), t(enc['c1h']), c4h_pert, plan, port)
+        self.assertGreater(float((zc - zc_pert).abs().max()), 1e-4)
 
 
 if __name__ == '__main__':

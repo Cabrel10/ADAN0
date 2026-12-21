@@ -6,6 +6,7 @@ from typing import Dict, Any, Optional
 import re
 import yaml
 import sys
+from .config import load_config as load_yaml_config
 
 class ConfigLoader:
     """Load and resolve configuration with environment variables."""
@@ -557,8 +558,7 @@ class ConfigLoader:
                 print(f"[DEBUG] Loading config from: {config_path}")
             except BrokenPipeError:
                 pass
-        with open(config_path, 'r', encoding='utf-8') as f:
-            config = yaml.safe_load(f)
+        config = load_yaml_config(config_path)
 
         if cls.DEBUG:
             try:

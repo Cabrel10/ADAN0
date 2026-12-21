@@ -21,8 +21,8 @@ class AvailabilityTests(unittest.TestCase):
 
     def test_every_declaration_has_exclusive_category_and_status(self):
         entries = self.registry.all_variables()
-        self.assertEqual(len(entries), 1026)
-        self.assertEqual(sum(x.future_safe == 'VERIFIED' for x in entries), 283)
+        self.assertEqual(len(entries), 1112)
+        self.assertEqual(sum(x.future_safe == 'VERIFIED' for x in entries), 369)
         self.assertEqual(sum(x.future_safe == 'UNKNOWN' for x in entries), 743)
         self.assertEqual(sum(x.future_safe == 'UNSAFE' for x in entries), 0)
         self.assertEqual(sum(x.status == 'UNRESOLVED' for x in entries), 743)
@@ -37,7 +37,7 @@ class AvailabilityTests(unittest.TestCase):
 
     def test_no_1026_auto_input(self):
         eligible = set(self.contract.eligible_names())
-        self.assertEqual(len(eligible), 283)
+        self.assertEqual(len(eligible), 369)
         for entry in self.registry.all_variables():
             if entry.name in eligible:
                 self.contract.require(entry.name)
@@ -53,14 +53,14 @@ class AvailabilityTests(unittest.TestCase):
                     self.contract.require(entry.name)
 
     def test_materialization_and_future_mutation(self):
-        i = 300
+        i = 400
         before = self.contract.materialize(NestedStateBuilder(self.frame).snapshot(i))
         edited = self.frame.copy()
         edited.iloc[i + 1:, :4] *= 7
         edited.iloc[i + 1:, 4] *= 4
         after = self.contract.materialize(NestedStateBuilder(edited).snapshot(i))
         self.assertEqual(before, after)
-        self.assertEqual(len(before), 283)
+        self.assertEqual(len(before), 369)
         self.assertNotIn('rsi_7', before)
         with self.assertRaises(FeatureAvailabilityError):
             self.contract.materialize(NestedStateBuilder(self.frame).snapshot(i), ['rsi_7'])

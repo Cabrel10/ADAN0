@@ -14,11 +14,10 @@ import os
 import sys
 from pathlib import Path
 
-import yaml
-
 # Ajouter le répertoire parent au PYTHONPATH pour pouvoir importer les modules du package
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
+from adan_trading_bot.common.config import load_config
 from adan_trading_bot.common.custom_logger import setup_logging as setup_logger
 
 
@@ -56,13 +55,6 @@ def parse_arguments():
     )
     
     return parser.parse_args()
-
-
-def load_config(config_path):
-    """Charge la configuration depuis un fichier YAML."""
-    with open(config_path, "r") as f:
-        config = yaml.safe_load(f)
-    return config
 
 
 def main():

@@ -19,6 +19,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
+import warnings
 from dataclasses import dataclass, asdict
 from pathlib import Path
 
@@ -77,8 +79,15 @@ class MarketContract:
                    for x in plans.fees_rt):
             raise MarketContractError('Dataset cost differs from central market contract')
         import numpy as np
-        fields = ('sl_pct','tp_r','horizon','fees_rt','Y_WIN','Y_TP_FIRST','Y_SL_FIRST',
-                  'TIMEOUT','NET_RETURN','MFE','MAE','TIME_TO_TP','TIME_TO_SL')
+        # Champs d'excursion : schéma legacy (MFE/MAE, bug audit A) OU schéma
+        # relabel_mae_trade (MFE_TRADE/MAE_TRADE + MFE_48H/DRAWDOWN_48H).
+        # FAIL-CLOSED : au moins une paire excursion doit exister.
+        core = ('sl_pct','tp_r','horizon','fees_rt','Y_WIN','Y_TP_FIRST','Y_SL_FIRST',
+                'TIMEOUT','NET_RETURN','TIME_TO_TP','TIME_TO_SL')
+        exc = tuple(c for c in ('MFE','MAE','MFE_TRADE','MAE_TRADE') if c in plans.columns)
+        if not {'MFE','MAE'} <= set(exc) and not {'MFE_TRADE','MAE_TRADE'} <= set(exc):
+            raise MarketContractError('Dataset sans colonnes excursion complètes')
+        fields = core + exc
         if not np.isfinite(plans[list(fields)].to_numpy(dtype=float)).all():
             raise MarketContractError('Nonfinite plan/outcome in SPOT dataset')
         if (plans.sl_pct < self.min_sl_for_costs - 1e-12).any():
@@ -109,7 +118,12 @@ class MarketContract:
         return hashlib.sha256(payload).hexdigest()
 
 
-def load_market_contract(config_path='config/config.yaml', fee_evidence_path='config/spot_account_fees.json'):
+# Fenêtre de fraîcheu par défaut (comportement historique, INVARIANT pour trainer/tests/live).
+FEE_EVIDENCE_MAX_AGE_S = 86400
+
+
+def load_market_contract(config_path='config/config.yaml', fee_evidence_path='config/spot_account_fees.json',
+                         fee_max_age_s=None):
     import yaml
     raw = Path(config_path).read_bytes()
     rules = yaml.safe_load(raw)['trading_rules']
@@ -126,16 +140,29 @@ def load_market_contract(config_path='config/config.yaml', fee_evidence_path='co
     if leverage != 1.0:
         raise MarketContractError('Spot strict requires leverage == 1')
     kwargs = {}
-    evidence_path = Path(fee_evidence_path)
+    # Overrides d'audit/training offline (SANS clé API impossible de rénover la
+    # preuve) : env ADAN_FEE_EVIDENCE_PATH / ADAN_FEE_EVIDENCE_MAX_AGE_S.
+    # Comportement INVARIANT quand les variables sont absentes.
+    evidence_path = Path(
+        os.environ.get("ADAN_FEE_EVIDENCE_PATH") or fee_evidence_path)
     if evidence_path.exists():
         from datetime import datetime, timezone
+        _env_max_age = os.environ.get("ADAN_FEE_EVIDENCE_MAX_AGE_S")
+        max_age = (float(_env_max_age) if _env_max_age is not None
+                   else (FEE_EVIDENCE_MAX_AGE_S if fee_max_age_s is None
+                         else float(fee_max_age_s)))
+        if max_age != FEE_EVIDENCE_MAX_AGE_S:
+            warnings.warn(
+                f"fee evidence freshness window widened to {max_age:.0f}s (default {FEE_EVIDENCE_MAX_AGE_S}s) — "
+                "EVAL POST-HOC UNIQUEMENT ; renouvellement impossible sans clé API ; "
+                "require_verified_fees reste NO-GO pour tout usage décisionnel")
         evidence_raw = evidence_path.read_bytes()
         evidence = json.loads(evidence_raw)
         if (evidence.get('source'), evidence.get('market'), evidence.get('symbol'), evidence.get('discount_applied')) != (
                 'binance:/api/v3/account/commission', 'SPOT', 'BTCUSDT', False):
             raise MarketContractError('Unsupported account fee evidence; never infer discounts')
         age = (datetime.now(timezone.utc) - datetime.fromisoformat(evidence['retrieved_at'])).total_seconds()
-        if not 0 <= age <= 86400:
+        if not 0 <= age <= max_age:
             raise MarketContractError('Account fee evidence expired or future-dated (24h freshness limit)')
         commission = float(evidence['buy_taker_per_side'])
         kwargs = {'commission_exit_per_side': float(evidence['sell_taker_per_side']),

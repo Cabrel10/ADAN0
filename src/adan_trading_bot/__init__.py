@@ -30,14 +30,7 @@ if not logging.root.handlers:
     else:
         logger = setup_logging()
 
-    # Setup log management
-    try:
-        log_manager = setup_log_management(
-            config_path=config_path if config_path.exists() else None,
-            cleanup_days=30
-        )
-    except Exception as e:
-        logger.warning("Failed to initialize log management: %s", str(e))
+    # Log cleanup stays opt-in; importing the package must not delete project files.
 
 logger.info("ADAN Trading Bot v%s initialized", __version__)
 

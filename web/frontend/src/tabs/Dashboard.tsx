@@ -17,6 +17,12 @@ export default function Dashboard() {
   const { data: cks } = usePoll(api.checkpoints, 15000);
 
   const running = status?.process.running;
+  const runKind =
+    status?.process.kind === "system_one_h864_oof"
+      ? "SYSTEM-ONE 72h / h864 — OOF"
+      : status?.process.kind === "system_one_pytorch"
+      ? "SYSTEM-ONE PYTORCH"
+      : "RUN PPO / TRAINING";
   const collapseTone =
     collapse?.level === "critical"
       ? "crit"
@@ -29,7 +35,7 @@ export default function Dashboard() {
   return (
     <div className="space-y-4">
       <Panel
-        title="Run actif — DIAGNOSTIC-V4 500k"
+        title={`Run actif — ${runKind}`}
         right={
           <Badge tone={running ? "ok" : "crit"}>
             <span className={running ? "pulse-dot" : ""}>●</span>

@@ -30,6 +30,7 @@ from .services import (
     control_service,
     log_service,
     metrics_engine,
+    quant_research_service,
     system_service,
     telemetry_service,
 )
@@ -83,6 +84,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+# Observability additions are read-only; diagnostic server never launches training.
+from .routers.decisions import router as decisions_router
+app.include_router(decisions_router)
+
+@app.middleware("http")
+async def diagnostic_readonly(request, call_next):
+    if os.getenv("ADAN_OBSERVABILITY_READONLY", "1") == "1" and request.method not in ("GET", "HEAD", "OPTIONS"):
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"detail":"Read-only diagnostic server; commands disabled"},status_code=405)
+    return await call_next(request)
 
 @app.get("/api/health", tags=["Health"], summary="Statut du service")
 def health() -> dict:
@@ -181,6 +193,10 @@ def training_status() -> dict:
     proc = system_service.training_process()
     prog = log_service.parse_progress()
     last_ts = prog.get("last_timestep")
+    kind = proc.get("kind")
+    target_steps = 3000 if kind and "system_one" in kind else settings.TARGET_TOTAL_STEPS
+    if kind and "system_one" in kind:
+        last_ts = None
     elapsed = proc.get("elapsed_sec") or 0
     steps_per_min = None
     if last_ts and elapsed:
@@ -188,8 +204,8 @@ def training_status() -> dict:
     return {
         "process": proc,
         "last_timestep": last_ts,
-        "target_steps": settings.TARGET_TOTAL_STEPS,
-        "progress_pct": round(100.0 * (last_ts or 0) / settings.TARGET_TOTAL_STEPS, 2),
+        "target_steps": target_steps,
+        "progress_pct": round(100.0 * (last_ts or 0) / target_steps, 2),
         "steps_per_min": steps_per_min,
         "has_errors": prog.get("has_errors"),
         "error_count": prog.get("error_count"),
@@ -306,6 +322,84 @@ def analytics_metrics(limit: int = 5000) -> dict:
          summary="Bougies OHLCV par timeframe (5m/1h/4h) pour TradingView")
 def analytics_candles(timeframe: str = "5m", limit: int = 500) -> dict:
     return analytics_service.candles(timeframe=timeframe, limit=limit)
+
+
+# ----------------------------- Quant Research (A-E) ----------------------- #
+@app.get("/api/quant/overview", tags=["QuantResearch"],
+         summary="Section A & B : État des expériences, qualité d'entraînement, ablations MTF et challengers")
+def quant_overview() -> dict:
+    return metrics_engine.cached("quant_overview", 4.0, quant_research_service.get_experiments_overview)
+
+
+@app.get("/api/quant/selection", tags=["QuantResearch"],
+         summary="Section C : Qualité de sélection des trades, espérance en R, IC95 par blocs, scan et frais")
+def quant_selection() -> dict:
+    return metrics_engine.cached("quant_selection", 5.0, quant_research_service.get_selection_and_scan)
+
+
+@app.get("/api/quant/data-audit", tags=["QuantResearch"],
+         summary="Section E : Audit des données, manifests, oracle indépendant et non-fuite TRAIN/VAL/TEST")
+def quant_data_audit() -> dict:
+    return metrics_engine.cached("quant_data_audit", 10.0, quant_research_service.get_data_audit)
+
+
+@app.get("/api/quant/mtf-state", tags=["QuantResearch"],
+         summary="Section D : Diagnostic temporel et multi-timeframe 5m/1h/4h + plans candidats d'un état")
+def quant_mtf_state(split: str = "val", state_index: int = 0) -> dict:
+    return quant_research_service.inspect_mtf_state(split=split, state_index=state_index)
+
+
+@app.get("/api/quant/trade-index", tags=["QuantResearch"],
+         summary="Section D : index des états par issue réalisée (TP/SL/TIMEOUT) pour naviguer")
+def quant_trade_index(split: str = "val") -> dict:
+    return metrics_engine.cached("quant_trade_index_" + split, 30.0,
+                                 lambda: quant_research_service.get_trade_index(split=split))
+
+
+@app.get("/api/quant/plan-window", tags=["QuantResearch"],
+         summary="Section D : bougies 5m réelles + marqueurs entrée/sortie/SL/TP/MFE/MAE d'un plan, et fenêtres 1h/4h réelles")
+def quant_plan_window(split: str = "val", state_index: int = 0, plan_id: str | None = None) -> dict:
+    return quant_research_service.get_plan_window(split=split, state_index=state_index, plan_id=plan_id)
+
+
+@app.get("/api/quant/cell-states", tags=["QuantResearch"],
+         summary="Section D : états d'une cellule de scan (tp × horizon × bucket SL) — pont scan → fenêtre visuelle")
+def quant_cell_states(split: str = "val_tppct", tp_pct: float | None = None, tp_r: float | None = None,
+                      horizon: int = 144, sl_lo: float | None = None, sl_hi: float | None = None,
+                      outcome: str | None = None, limit: int = 12, offset: int = 0) -> dict:
+    ckey = "quant_cell_states|%s|%s|%s|%s|%s|%s|%s|%s|%s" % (
+        split, tp_pct, tp_r, horizon, sl_lo, sl_hi, outcome, limit, offset)
+    return metrics_engine.cached(ckey, 300.0,
+        lambda: quant_research_service.get_cell_states(split=split, tp_pct=tp_pct, tp_r=tp_r,
+                                                       horizon=horizon, sl_lo=sl_lo, sl_hi=sl_hi,
+                                                       outcome=outcome, limit=limit, offset=offset))
+
+
+@app.get("/api/quant/model-inspect", tags=["QuantResearch"],
+         summary="Phase 6 : forward réel du checkpoint (logits, probabilités, FiLM, top features par gradient)")
+def quant_model_inspect(split: str = "val", state_index: int = 250, plan_id: str | None = None,
+                        checkpoint: str = "models/plan_system_one_v2_long/cascade_seed1729/best_calibrated.pt") -> dict:
+    return quant_research_service.inspect_model_decision(
+        split=split, state_index=state_index, plan_id=plan_id, checkpoint=checkpoint)
+
+
+@app.get("/api/quant/trades-journal", tags=["QuantResearch"],
+         summary="Phase 4 : journal des plans retenus TP=1.5R (entry/exit/SL/TP/MFE/MAE, R net aux 2 scénarios de frais)")
+def quant_trades_journal(split: str = "val", limit: int = 100, year: int | None = None,
+                         outcome_filter: str | None = None) -> dict:
+    return quant_research_service.get_selected_trades_journal(split=split, limit=limit, year=year, outcome_filter=outcome_filter)
+
+
+@app.get("/api/quant/validate", tags=["QuantResearch"],
+         summary="Validateur indépendant : valeurs affichées vs valeurs recalculées depuis les artefacts bruts")
+def quant_validate() -> dict:
+    return metrics_engine.cached("quant_validate", 60.0, quant_research_service.validate_quant_artifacts)
+
+
+@app.get("/api/quant/rl-episode", tags=["QuantResearch"],
+         summary="Transitions RL réelles par step (PPO training replay, reward décomposé)")
+def quant_rl_episode(variant: str = "A", seed: int = 1729, start: int = 0, limit: int = 250) -> dict:
+    return quant_research_service.get_rl_episode(variant=variant, seed=seed, start=start, limit=limit)
 
 
 # ----------------------------- Metrics Engine ----------------------------- #

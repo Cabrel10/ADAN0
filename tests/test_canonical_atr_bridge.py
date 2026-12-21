@@ -88,7 +88,7 @@ class ATRBridgeTests(unittest.TestCase):
         from adan_trading_bot.policy.geometry_engine import generate_candidate_grid, compute_geometry, select_best_plan, compute_sl_bounds
         from dataclasses import replace
         contract = FeatureAvailabilityContract(get_feature_registry())
-        snap = NestedStateBuilder(bars()).snapshot(301)
+        snap = NestedStateBuilder(bars()).snapshot(400)
         values = contract.materialize(snap, ['c1h.atr_1h', 'c1h.atr_1h_pct'])
         self.assertEqual(values, {'c1h.atr_1h': 2.0, 'c1h.atr_1h_pct': 0.02})
         self.assertEqual(compute_sl_bounds(0.02), (0.02, 0.03))
@@ -116,7 +116,7 @@ class ATRBridgeTests(unittest.TestCase):
         from dataclasses import replace
         contract = FeatureAvailabilityContract(get_feature_registry())
         for spread in (0.1, 0.23, 2.0):  # 0.20%, 0.46%, 4.0% ATR => infeasible SL interval
-            snap = NestedStateBuilder(bars(spread=spread)).snapshot(301)
+            snap = NestedStateBuilder(bars(spread=spread)).snapshot(400)
             self.assertEqual(generate_candidate_grid(snap, 'LONG', availability_contract=contract), [])
             self.assertFalse(compute_geometry('LONG', 100., 99.9, snapshot=snap, availability_contract=contract).viable)
         warm = NestedStateBuilder(bars()).snapshot(100)
@@ -124,9 +124,9 @@ class ATRBridgeTests(unittest.TestCase):
         with self.assertRaises(FeatureAvailabilityError):
             contract.materialize(warm, ['c1h.atr_1h'])
         self.assertEqual(generate_candidate_grid(warm, 'LONG', availability_contract=contract), [])
-        gap = bars().drop(bars().index[245]); snap_gap = NestedStateBuilder(gap).snapshot(299)
+        gap = bars().drop(bars().index[245]); snap_gap = NestedStateBuilder(gap).snapshot(400)
         self.assertEqual(generate_candidate_grid(snap_gap, 'LONG', availability_contract=contract), [])
-        snap = NestedStateBuilder(bars()).snapshot(301)
+        snap = NestedStateBuilder(bars()).snapshot(400)
         plan = generate_candidate_grid(snap, 'LONG', availability_contract=contract)[0]
         invalid = replace(plan, sl_pct=0.031)
         self.assertFalse(invalid.admissible())

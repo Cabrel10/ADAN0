@@ -1,0 +1,15 @@
+.monitor{font:14px system-ui,sans-serif;color:#bfcee1;font-variant-numeric:tabular-nums}
+.monitor .strip{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:10px 0}
+.monitor h2{font-size:27px;color:white;font-weight:680}.monitor span,.monitor p,.monitor small,.monitor .readout{color:#9fb4cd;font-size:12px}.monitor small{letter-spacing:.07em}.monitor .progress{max-width:100%;font-size:13px}
+.monitor progress{display:block;width:100%;height:5px;margin-top:9px;accent-color:#37e1ad}
+.monitor select,.monitor button{background:#16253a;border:1px solid #2a405c;border-radius:7px;padding:7px 11px;color:#e6f2ff;cursor:pointer}
+.monitor button[aria-pressed=true],.monitor button:hover{background:#174056;color:#7fe8ff;border-color:#32839a}
+.monitor .stats{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:10px 0 14px}
+.monitor .stats>div,.monitor .sheet{background:#0e1828;border:1px solid #243852;border-radius:12px;padding:12px}
+.monitor strong{display:block;font-size:21px;margin-top:4px;color:white}
+.monitor .plot{height:clamp(300px,44vh,550px);position:relative}.monitor .readout{min-height:25px}
+.monitor .detail{border-top:1px solid #23344c;padding:12px 4px 2px}.monitor .detail span{font-size:14px;color:#dfecff}
+.monitor h3{font-size:18px;font-weight:600;margin:22px 0 12px}
+.monitor .scroll{overflow:auto;padding:0}.monitor table{width:100%;font-size:13px;white-space:nowrap}.monitor td,.monitor th{text-align:right;padding:10px;border-bottom:1px solid #1d3049}.monitor th{color:#97b0ce;font-weight:500}.monitor tbody tr{cursor:pointer}.monitor tr:hover,.monitor tr[aria-selected=true]{background:#18334a}.monitor p{padding:12px 0;line-height:1.6}
+@media(max-width:740px){.monitor .stats{grid-template-columns:repeat(2,1fr)}.monitor .stats>div:last-child{grid-column:span 2}.monitor .sheet:not(.scroll){padding:6px}.monitor strong{font-size:17px}.monitor button{padding:7px;font-size:12px}.monitor .readout{min-height:36px}}
+.monitor .times{color:#b9d6f5;font-size:13px;margin:5px 0}.monitor .readout{min-height:24px}@media(max-width:600px){.monitor .stats{grid-template-columns:repeat(2,1fr);gap:5px}.monitor .stats>div{padding:6px}.monitor .stats>div:last-child{display:flex;justify-content:space-between;align-items:center}.monitor .progress{font-size:12px}.monitor .strip{padding:5px 0}.monitor .plot{height:315px}.monitor .readout{min-height:34px}}

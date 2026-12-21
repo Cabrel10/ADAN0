@@ -58,13 +58,15 @@ class MicroCapitalRegime:
     min_notional_policy: str = "max(configured_min, latest_user_requirement_11_USD)"
 
 
-def load_micro_capital_regime(config_path="config/config.yaml", required_min_notional=11.0):
+def load_micro_capital_regime(config_path="config/config.yaml", required_min_notional=11.0, market=None):
     import hashlib
     import math
     from pathlib import Path
     import yaml
     from .market_contract import load_market_contract
-    load_market_contract(config_path).require_direction("LONG")
+    # Param additive (éval post-hoc lecture seule): contrat injecté; défaut = chargé ici (invariant).
+    m = market if market is not None else load_market_contract(config_path)
+    m.require_direction("LONG")
     payload = Path(config_path).read_bytes()
     config = yaml.safe_load(payload)
     tier = config['capital_tiers'][0]

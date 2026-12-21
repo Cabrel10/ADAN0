@@ -1,28 +1,12 @@
-# .github/workflows/oracle_training.yml
-# Dedicated CI workflow to train the ExogenousRegimeOracle on real data and
-# PERSIST the trained artifact to git + GitHub Release so the user can download it.
-#
-# Trigger:
-#   - workflow_dispatch (manual) — choose whether to commit & release
-#   - schedule cron weekly (Sunday 03:00 UTC) — keeps oracle fresh on real markets
-#
-# Inputs:
-#   - commit_to_repo: when "true", git-adds models/exog_oracle.pkl (force) and pushes
-#   - create_release: when "true", uploads oracle.pkl + metadata.json to a tagged Release
-#
-# Outputs (always):
-#   - artifact "oracle-trained": exog_oracle.pkl + metadata + raw CSV inputs
-#   - artifact "oracle-trained-latest": same content under stable name (overwrite=true)
-
 name: ADAN0 Oracle Training
 
 on:
   workflow_dispatch:
     inputs:
       commit_to_repo:
-        description: "Commit oracle.pkl to genspark_ai_developer branch (force-add)?"
+        description: "Commit the oracle on the selected branch?"
         required: true
-        default: "true"
+        default: "false"
         type: choice
         options:
           - "true"
@@ -30,7 +14,7 @@ on:
       create_release:
         description: "Publish a GitHub Release with the trained oracle?"
         required: true
-        default: "true"
+        default: "false"
         type: choice
         options:
           - "true"
@@ -53,8 +37,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: genspark_ai_developer
-          token: ${{ secrets.GITHUB_TOKEN }}
+          persist-credentials: ${{ github.event_name == 'workflow_dispatch' && inputs.commit_to_repo == 'true' }}
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -82,7 +65,7 @@ jobs:
 
       - name: Train ExogenousRegimeOracle
         run: |
-          python scripts/train_oracle.py
+          python scripts/training/train_oracle.py
           echo "=== Oracle metadata ==="
           cat models/exog_oracle_metadata.json
 
@@ -127,10 +110,10 @@ jobs:
           path: |
             models/exog_oracle.pkl
             models/exog_oracle_metadata.json
-          retention-days: 365
+          retention-days: 90
 
       - name: Commit oracle to repo
-        if: ${{ github.event_name == 'schedule' || inputs.commit_to_repo == 'true' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.commit_to_repo == 'true' }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -140,14 +123,14 @@ jobs:
             echo "No changes — oracle identical to repo version"
           else
             git commit -m "chore(oracle): auto-train ($(date -u +%Y-%m-%d), ${{ steps.hash.outputs.size }} bytes, sha=${{ steps.hash.outputs.sha }})"
-            git push origin genspark_ai_developer
-            echo "Pushed updated oracle to genspark_ai_developer"
+            git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"
           fi
 
       - name: Create GitHub Release
-        if: ${{ github.event_name == 'schedule' || inputs.create_release == 'true' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.create_release == 'true' }}
         uses: softprops/action-gh-release@v2
         with:
+          target_commitish: ${{ github.sha }}
           tag_name: oracle-${{ steps.hash.outputs.date }}-run${{ github.run_number }}
           name: "Oracle ${{ steps.hash.outputs.date }} (run #${{ github.run_number }})"
           body: |

@@ -22,16 +22,22 @@ import pandas as pd
 from adan_trading_bot.offline.build_plan_dataset import build
 from adan_trading_bot.offline.labeler_mfe_mae import PARQUET
 from adan_trading_bot.offline.validate_labeler import reference_atr
+from adan_trading_bot.policy.geometry_engine import TP_GRID_R
 
 FIELDS = ['Y_WIN', 'Y_TP_FIRST', 'Y_SL_FIRST', 'TIMEOUT', 'MFE', 'MAE', 'TIME_TO_TP', 'TIME_TO_SL', 'NET_RETURN']
 FLOATS = {'MFE', 'MAE', 'NET_RETURN'}
 
 
-def scalar_outcome(raw, decision_pos, direction, sl, tp_r, horizon, fee):
+def scalar_outcome(raw, decision_pos, direction, sl, tp_r, horizon, fee, tp_pct=None):
     # raw: dict of plain float arrays (open/high/low/close); scalar loop, no vectorized production code.
+    # tp_pct (PRICE_PCT research envelope): target is verified against the PRICE percent
+    # explicitly declared by the plan, independently of the derived tp_r field.
     entry = float(raw['open'][decision_pos + 1]); short = direction == 'SHORT'
     stop = entry * (1 + sl) if short else entry * (1 - sl)
-    target = entry * (1 - sl * tp_r) if short else entry * (1 + sl * tp_r)
+    if tp_pct is not None:
+        target = entry * (1 - tp_pct) if short else entry * (1 + tp_pct)
+    else:
+        target = entry * (1 - sl * tp_r) if short else entry * (1 + sl * tp_r)
     mfe = mae = 0.0; t_tp = t_sl = 0
     for k in range(1, horizon + 1):
         hi = float(raw['high'][decision_pos + k]); lo = float(raw['low'][decision_pos + k])
@@ -140,22 +146,36 @@ def validate(max_states, stride, horizons=(48, 144, 288), mutate=False, split="t
         atr = atr_cache[hour]
         if not np.isclose(s['c1h.atr_1h'], atr, rtol=0, atol=1e-9): checks['state_atr_mismatch'] += 1
         if not np.isclose(s['c1h.atr_1h_pct'], atr / float(bar.close), rtol=0, atol=1e-12): checks['state_atr_mismatch'] += 1
+    extended_sl = bool(manifest.get('extended_sl_grid', False))
+    tp_mode = manifest.get('tp_mode', 'r_multiple')
+    tp_pct_grid_saved = tuple(manifest.get('tp_pct_grid', []) or [])
+    max_bound = 0.050 if extended_sl else 0.030
+    atr_max_mult = 12.0 if extended_sl else 2.5
     for _, r in plans.iterrows():
         if r.state_id not in state_index.index: checks['orphan_plan'] += 1; continue
         s = state_index.loc[r.state_id]; p = int(pos[s.decision_open_ts])
         fraction = atr_cache[s.decision_open_ts.floor('h')] / float(train.close.iloc[p])
-        sl_min, sl_max = max(0.012, fraction, cost_rt / 0.30), min(0.030, 2.5 * fraction)
+        sl_min, sl_max = max(0.012, fraction, cost_rt / 0.30), min(max_bound, atr_max_mult * fraction)
         if not (np.isclose(r.sl_min_bound, sl_min, atol=1e-12, rtol=0) and np.isclose(r.sl_max_bound, sl_max, atol=1e-12, rtol=0)):
             checks['bounds_mismatch'] += 1
         if not (sl_min - 1e-12 <= r.sl_pct <= sl_max + 1e-12): checks['plan_outside_bounds'] += 1
-        if r.tp_r != 3.5: checks['unexpected_tp'] += 1
+        if tp_mode == 'price_pct':
+            tp_px = float(r.tp_pct) if 'tp_pct' in plans.columns else float('nan')
+            if tp_px not in tp_pct_grid_saved:
+                checks['unexpected_tp'] += 1
+            elif not np.isclose(float(r.tp_r), tp_px / float(r.sl_pct), rtol=0, atol=1e-9):
+                checks['unexpected_tp'] += 1
+            tp_outcome = scalar_outcome(arrays, p, r.direction, float(r.sl_pct), float(r.tp_r), int(r.horizon), float(r.fees_rt), tp_pct=tp_px)
+        else:
+            if r.tp_r not in TP_GRID_R: checks['unexpected_tp'] += 1
+            tp_outcome = scalar_outcome(arrays, p, r.direction, float(r.sl_pct), float(r.tp_r), int(r.horizon), float(r.fees_rt))
         if r.entry_timestamp != train.index[p + 1]: checks['entry_not_next_bar'] += 1
         end = p + int(r.horizon)
         if r.outcome_end_ts != train.index[end] or r.label_available_ts != train.index[end] + pd.Timedelta(minutes=5):
             checks['label_clock_mismatch'] += 1
         if any(ts in gap_after for ts in train.index[p:end]): checks['window_crosses_gap'] += 1
         if r.label_available_ts >= pd.Timestamp(hi): checks['label_after_partition'] += 1
-        truth = scalar_outcome(arrays, p, r.direction, float(r.sl_pct), float(r.tp_r), int(r.horizon), float(r.fees_rt))
+        truth = tp_outcome
         if r.direction != 'LONG': checks['short_in_spot'] += 1
         if not np.isclose(float(r.fees_rt), cost_rt, rtol=0, atol=1e-15): checks['fee_mismatch'] += 1
         for f in FIELDS:

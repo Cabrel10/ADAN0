@@ -41,6 +41,45 @@ LOOKBACK_SEQ = 36     # fenêtre de la séquence 5m (features micro)
 N_FEATURES_5M = 8     # [O, H, L, C, V, mèche_haute, mèche_basse, corps]
 
 
+def candle_shape(o: float, h: float, l: float, c: float, atr: float) -> Optional[dict]:
+    """Calcule la géométrie normalisée d'une bougie (5m, 1h ou 4h).
+    
+    Retourne None si données indisponibles ou dégénérées. Jamais de substitution par 0.
+    """
+    rng = h - l
+    if not np.isfinite([o, h, l, c, atr]).all() or rng <= 1e-9 * c or atr <= 0:
+        return None  # indisponible, jamais 0
+    return {
+        "body_signed": float((c - o) / rng),
+        "upper_wick": float((h - max(o, c)) / rng),
+        "lower_wick": float((min(o, c) - l) / rng),
+        "close_pos": float((c - l) / rng),
+        "range_atr": float(rng / atr),
+    }
+
+
+def slope_atr(closes: np.ndarray, atr: float) -> Optional[float]:
+    """Pente linéaire des clôtures fermées normalisée par l'ATR."""
+    if len(closes) < 2 or not np.isfinite(closes).all() or atr <= 0:
+        return None
+    y = np.asarray(closes, float)
+    x = np.arange(len(y))
+    slope = float(np.polyfit(x, y, 1)[0])
+    return float(slope / atr)
+
+
+def range_ctx(price: float, hi: float, lo: float, atr: float) -> Optional[dict]:
+    """Position du prix courant par rapport au range du contenant 4h précédent fermé."""
+    rng = hi - lo
+    if not np.isfinite([price, hi, lo, atr]).all() or rng <= 1e-9 * price or atr <= 0:
+        return None
+    return {
+        "pos": float((price - lo) / rng),
+        "dist_hi_atr": float((hi - price) / atr),
+        "dist_lo_atr": float((price - lo) / atr),
+    }
+
+
 @dataclass(frozen=True)
 class LivingStateSnapshot:
     """Tenseur d'état vivant S_t — extrait à la clôture de la 5m d'indice t.
@@ -73,10 +112,34 @@ class LivingStateSnapshot:
 
     # 4. Proprioception : état du trader (injecté par l'appelant)
     portfolio: np.ndarray       # [cash, exposure, pnl_latent, trades_today, cooldown_step]
+    
+    # 4b. Indicateurs techniques (16 features par TF)
+    ind_5m: Optional[dict] = None  # {rsi_14, macdh, ema_ratio, atr_pct, adx_14, ...} — barre courante 5m
+    ind_1h: Optional[dict] = None  # {rsi_14, macdh, ema_ratio, atr_pct, adx_14, ...} — dernière 1h FERMÉE
+    ind_4h: Optional[dict] = None  # {rsi_14, macdh, ema_ratio, atr_pct, adx_14, ...} — dernière 4h FERMÉE
 
     # 5. Intégrité (étape 2) : False → ABSTENTION obligatoire
     integrity_ok: bool = True
     atr_1h: Optional[ATR1hObservation] = None
+
+    # 6. Géométrie des bougies et contextes (System-One)
+    candle_shapes_5m: Optional[dict] = None     # lag 0..11 -> {body_signed, upper_wick, lower_wick, close_pos, range_atr}
+    shape_1h_forming: Optional[dict] = None
+    shape_1h_prev: Optional[dict] = None
+    shape_4h_forming: Optional[dict] = None
+    shape_4h_prev: Optional[dict] = None
+    range_ctx_4h: Optional[dict] = None
+    slope_1h_8: Optional[float] = None
+    slope_4h_6: Optional[float] = None
+    slope_sign_agreement: Optional[float] = None
+    # ── v6B-F (mandat 2026-11-07) : position du dernier close fermé dans le
+    # range glissant CLK des dernières bougies FERMÉES
+    # 4h→6 bougies ; 24h→24 bougies de 1h. Ancre = contenants fermés
+    # précédents (g−N..g−1 COMPLETE), contenant en formation EXCLU —
+    # parité strict avec le préflight (bougies clôturées, barre décisionnelle
+    # exclue, ancre decision_open_ts−5m). Fenêtre incomplète → None (jamais 0).
+    range_pos_4h: Optional[float] = None
+    range_pos_24h: Optional[float] = None
 
 
 class NestedStateBuilder:
@@ -93,10 +156,10 @@ class NestedStateBuilder:
       historique minimum (48 barres 4h + 1 contenant fermé de chaque échelle).
     """
 
-    MIN_BARS = 2 * BARS_PER_4H + 1   # 4h courante + 4h précédente + marge
+    MIN_BARS = 6 * BARS_PER_4H + BARS_PER_4H   # 6 blocs 4h fermés + 4h courante + marge (336 barres)
 
     def __init__(self, df: pd.DataFrame):
-        """df : DataFrame 5m indexé par timestamp, colonnes open/high/low/close/volume."""
+        """df : DataFrame 5m indexé par timestamp, colonnes open/high/low/close/volume + indicateurs."""
         cols = ["open", "high", "low", "close", "volume"]
         missing = [c for c in cols if c not in df.columns]
         if missing:
@@ -109,6 +172,17 @@ class NestedStateBuilder:
         self.v = df["volume"].to_numpy(np.float64)
         self.ts = df.index
         self.n = len(df)
+        
+        # Indicateurs techniques (16 colonnes, optionnels)
+        self.indicators = {}
+        ind_cols = ["rsi_14", "macdh_12_26_9", "ema_20_ratio", "atr_pct", "adx_14", "di_delta",
+                   "bb_percent_b_20_2", "obv_slope", "volume_ratio_20", "volatility_ratio_14_50",
+                   "fib_ratio", "price_action", "vwap_ratio", "market_structure", "bb_width_20_2", "log_return"]
+        for col in ind_cols:
+            if col in df.columns:
+                self.indicators[col] = df[col].to_numpy(np.float64)
+            else:
+                self.indicators[col] = np.full(self.n, np.nan, dtype=np.float64)
 
         # Phases dans les contenants (vectorisées — positions absolues dans la grille)
         minutes = self.ts.minute.to_numpy()
@@ -166,12 +240,72 @@ class NestedStateBuilder:
         self.prev_1h = prev_closed(id_1h)   # (n, 5) — NaN si pas de contenant précédent
         self.prev_4h = prev_closed(id_4h)
 
+        self.id_1h = id_1h
+        self.id_4h = id_4h
+
+        # ── v6B-F : ranges glissants multi-bougies clôturées ────────────────
+        # pos du close du DERNIER contenant fermé (g−1) dans le window range
+        # [min low, max high][g−N..g−1], fenêtre incomplète/dégénérée → NaN
+        # (None au snapshot). DÉFINITION PRÉFLIGHT STRICTE (déférence à
+        # scripts/diagnostics/preflight_v6bf_features.py : barres fermées,
+        # barre de décision exclue, ancre decision_open_ts−5m).
+        self.fpos_4h = self._rolling_range_pos(self.id_4h, n_win=6, per=BARS_PER_4H)
+        self.fpos_24h = self._rolling_range_pos(self.id_1h, n_win=24, per=BARS_PER_1H)
+
+        # Contenants fermés complets pour calcul de pentes
+        closed_1h_series = pd.Series(self.c).groupby(id_1h).last()
+        counts_1h = pd.Series(1, index=np.arange(n)).groupby(id_1h).sum()
+        self.valid_1h_closed = closed_1h_series[counts_1h == BARS_PER_1H]
+
+        closed_4h_series = pd.Series(self.c).groupby(id_4h).last()
+        counts_4h = pd.Series(1, index=np.arange(n)).groupby(id_4h).sum()
+        self.valid_4h_closed = closed_4h_series[counts_4h == BARS_PER_4H]
+
         # Séquence 5m brute (O,H,L,C,V,wicks,corps) — fenêtre LOOKBACK_SEQ
         wick_up = self.h - np.maximum(self.o, self.c)
         wick_dn = np.minimum(self.o, self.c) - self.l
         body = self.c - self.o
         self.bars_5m = np.column_stack([self.o, self.h, self.l, self.c, self.v,
                                         wick_up, wick_dn, body])
+
+    def _rolling_range_pos(self, grp_id, n_win: int, per: int) -> np.ndarray:
+        """v6B-F : pos = (close[dernier contenant FERMÉ] − lo_fenêtre) /
+        (hi_fenêtre − lo_fenêtre), fenêtre = {g−n_win..g−1} contenants fermés
+        chacun COMPLET (per barres), contenant en formation g exclu.
+        Vectorisé par contenant (déférence causale stricte). NaN si :
+        contenant g−n_win..g−1 non tous présents/complets, ou range dégénéré
+        (hi−lo ≤ 1e-9 × referent close). Jamais de substitution par 0.
+        """
+        g = pd.Series(np.arange(self.n)).groupby(pd.Series(grp_id))
+        lo = pd.Series(self.l).groupby(pd.Series(grp_id)).min().sort_index()
+        hi = pd.Series(self.h).groupby(pd.Series(grp_id)).max().sort_index()
+        cl = pd.Series(self.c).groupby(pd.Series(grp_id)).last().sort_index()
+        cnt = g.count().sort_index()   # nb barres par contenant (SUM = bug d'index)
+        # Trou de données → contenant ABSENT : reindex sur l'intervalle complet
+        # d'ids pour que rolling traverse les trous (NaN) au lieu de les coller.
+        full_idx = np.arange(lo.index.min(), lo.index.max() + 1)
+        lo = lo.reindex(full_idx)
+        hi = hi.reindex(full_idx)
+        cl = cl.reindex(full_idx)
+        cnt = cnt.reindex(full_idx).fillna(0)
+        # fenêtre {g−n_win..g−1} : rolling sur les ids, décalée de 1
+        lo_w = lo.rolling(n_win, min_periods=n_win).min().shift(1)
+        hi_w = hi.rolling(n_win, min_periods=n_win).max().shift(1)
+        ref_close = cl.shift(1)                  # close du dernier contenant fermé
+        complete = (cnt == per).astype(np.float64)
+        all_complete = complete.rolling(n_win, min_periods=n_win).min().shift(1)
+        lo_b = lo_w.reindex(grp_id).to_numpy(dtype=np.float64)
+        hi_b = hi_w.reindex(grp_id).to_numpy(dtype=np.float64)
+        ref_b = ref_close.reindex(grp_id).to_numpy(dtype=np.float64)
+        ok_b = (all_complete.reindex(grp_id).to_numpy(dtype=np.float64) == 1.0)
+        rng_b = hi_b - lo_b
+        # division vectorisée (0/0 → NaN : fenêtre incomplète, jamais 0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            pos = (ref_b - lo_b) / rng_b
+        deg = ok_b & np.isfinite(pos) & (rng_b <= 1e-9 * np.abs(ref_b))
+        pos[~ok_b] = np.nan
+        pos[deg] = np.nan
+        return pos
 
     # ─── Intégrité (étape 2) ─────────────────────────────────────────────────
     def _integrity(self, i: int) -> bool:
@@ -217,6 +351,117 @@ class NestedStateBuilder:
         if len(seq) < LOOKBACK_SEQ:  # padding zéro à gauche (début de série)
             seq = np.vstack([np.zeros((LOOKBACK_SEQ - len(seq), N_FEATURES_5M)), seq])
 
+        # Calcul des caractéristiques géométriques et contextes (System-One)
+        atr_obs = self.canonical_atr_1h.observation(i, close)
+        atr_val = atr_obs.value if (atr_obs is not None and atr_obs.available) else None
+
+        # ── Calcul des 9 features System-One (découplées) ──────────────
+        # Chaque feature est calculée indépendamment. Une shape 5m dégénérée
+        # (doji parfait O=H=L=C) ne doit PAS annuler les pentes ou le range_ctx.
+        # Le dict shapes_5m omet les lags dégénérés (partiel autorisé).
+        # integrity_ok exige : ATR + les deux pentes + range_ctx + les 4 shapes h.
+        shapes_5m = {}
+        shape_1h_forming = None
+        shape_1h_prev = None
+        shape_4h_forming = None
+        shape_4h_prev = None
+        rctx_4h = None
+        s1 = None
+        s4 = None
+        accord = None
+        # v6B-F : ranges POS indépendants de l'ATR (ratio de prix pur) —
+        # l'indisponibilité vient de la fenêtre, pas de l'ATR
+        fpos_4h_v = float(self.fpos_4h[i]) if np.isfinite(self.fpos_4h[i]) else None
+        fpos_24h_v = float(self.fpos_24h[i]) if np.isfinite(self.fpos_24h[i]) else None
+
+        if atr_val is not None and atr_val > 0:
+            # 1. 12 dernières barres 5m — dojis tolérés (omis du dict, pas d'arrêt)
+            for lag in range(12):
+                idx = i - lag
+                if idx < 0:
+                    break
+                cs = candle_shape(self.o[idx], self.h[idx], self.l[idx], self.c[idx], atr_val)
+                if cs is not None:
+                    shapes_5m[lag] = cs
+                # doji → on passe au lag suivant, pas d'arrêt
+
+            # 2. 1h en formation et 1h précédent fermé
+            shape_1h_forming = candle_shape(o1, h1, l1, close, atr_val)
+            shape_1h_prev = candle_shape(self.prev_1h[i][0], self.prev_1h[i][1],
+                                         self.prev_1h[i][2], self.prev_1h[i][3], atr_val)
+
+            # 3. 4h en formation et 4h précédent fermé
+            shape_4h_forming = candle_shape(o4, h4, l4, close, atr_val)
+            shape_4h_prev = candle_shape(self.prev_4h[i][0], self.prev_4h[i][1],
+                                         self.prev_4h[i][2], self.prev_4h[i][3], atr_val)
+
+            # 4. range_ctx du 4h précédent
+            rctx_4h = range_ctx(close, ph4, pl4, atr_val)
+
+            # 5. pente 1h (8 clôtures fermées)
+            cur_1h = self.id_1h[i]
+            prev_8_ids = np.arange(cur_1h - 8, cur_1h)
+            if all(k in self.valid_1h_closed.index for k in prev_8_ids):
+                closes_8 = self.valid_1h_closed.loc[prev_8_ids].to_numpy()
+                s1 = slope_atr(closes_8, atr_val)
+
+            # 6. pente 4h (6 clôtures fermées)
+            cur_4h = self.id_4h[i]
+            prev_6_ids = np.arange(cur_4h - 6, cur_4h)
+            if all(k in self.valid_4h_closed.index for k in prev_6_ids):
+                closes_6 = self.valid_4h_closed.loc[prev_6_ids].to_numpy()
+                s4 = slope_atr(closes_6, atr_val)
+
+            # 7. accord de signe (None si l'une des pentes manque)
+            if s1 is not None and s4 is not None:
+                accord = float(np.sign(s1) == np.sign(s4) and s1 != 0 and s4 != 0)
+
+        # ── Intégrité structurelle ────────────────────────────────────
+        # Toutes les features de contexte et les 12 formes 5m (lags 0..11)
+        # sont exigées : aucun 0.0 de substitution n'est toléré.
+        context_ok = (s1 is not None and s4 is not None and accord is not None
+                      and rctx_4h is not None
+                      and shape_1h_forming is not None and shape_1h_prev is not None
+                      and shape_4h_forming is not None and shape_4h_prev is not None
+                      and len(shapes_5m) == 12)
+        integrity = bool(self._integrity(i) and context_ok)
+
+        shapes_5m_out = shapes_5m if len(shapes_5m) == 12 else None
+        
+        # Indicateurs techniques à t (causal)
+        ind_5m_dict = {k: float(v[i]) if np.isfinite(v[i]) else None 
+                      for k, v in self.indicators.items()}
+        
+        # ── Indicateurs techniques pour les dernières bougies FERMÉES (1h et 4h) ──
+        # ind_1h = indicateurs de la dernière barre où id_1h[idx] != id_1h[i]
+        # ind_4h = indicateurs de la dernière barre où id_4h[idx] != id_4h[i]
+        ind_1h_dict = None
+        ind_4h_dict = None
+        
+        # Recherche de la dernière barre 1h fermée (avant la 1h courante)
+        cur_id_1h = self.id_1h[i]
+        idx_last_1h = None
+        for idx in range(i - 1, -1, -1):
+            if self.id_1h[idx] != cur_id_1h:
+                idx_last_1h = idx
+                break
+        
+        if idx_last_1h is not None and idx_last_1h >= 0:
+            ind_1h_dict = {k: float(v[idx_last_1h]) if np.isfinite(v[idx_last_1h]) else None 
+                          for k, v in self.indicators.items()}
+        
+        # Recherche de la dernière barre 4h fermée (avant la 4h courante)
+        cur_id_4h = self.id_4h[i]
+        idx_last_4h = None
+        for idx in range(i - 1, -1, -1):
+            if self.id_4h[idx] != cur_id_4h:
+                idx_last_4h = idx
+                break
+        
+        if idx_last_4h is not None and idx_last_4h >= 0:
+            ind_4h_dict = {k: float(v[idx_last_4h]) if np.isfinite(v[idx_last_4h]) else None 
+                          for k, v in self.indicators.items()}
+
         return LivingStateSnapshot(
             timestamp=self.ts[i],
             price=close,
@@ -235,8 +480,22 @@ class NestedStateBuilder:
             sweep_low_4h=sweep_l4,
             prev_4h=self.prev_4h[i].copy(),
             portfolio=np.asarray(portfolio, dtype=np.float64),
-            integrity_ok=self._integrity(i),
-            atr_1h=self.canonical_atr_1h.observation(i, close),
+            ind_5m=ind_5m_dict,
+            ind_1h=ind_1h_dict,
+            ind_4h=ind_4h_dict,
+            integrity_ok=integrity,
+            atr_1h=atr_obs,
+            candle_shapes_5m=shapes_5m_out,
+            shape_1h_forming=shape_1h_forming,
+            shape_1h_prev=shape_1h_prev,
+            shape_4h_forming=shape_4h_forming,
+            shape_4h_prev=shape_4h_prev,
+            range_ctx_4h=rctx_4h,
+            slope_1h_8=s1,
+            slope_4h_6=s4,
+            slope_sign_agreement=accord,
+            range_pos_4h=fpos_4h_v,
+            range_pos_24h=fpos_24h_v,
         )
 
     def __len__(self):
