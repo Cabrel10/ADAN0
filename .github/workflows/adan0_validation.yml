@@ -49,6 +49,10 @@ jobs:
       - name: "Smoke test (C1-C14)"
         run: python scripts/smoke_test.py
 
+      - name: Regression tests for fees, market rules and growth
+        run: |
+          python -m pip install pytest
+          python -m pytest -q tests/test_growth_metrics.py tests/test_critic_diagnostics.py tests/test_entry_target_15pct_48h.py tests/test_deterministic_gate.py tests/test_micro_capital_risk.py tests/test_v33_market_contract.py tests/test_fee_gate_hmm_regressions.py tests/test_sweep_v3_window.py
       - name: "Verify no forbidden patterns"
         run: |
           FAIL=0
