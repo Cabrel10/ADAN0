@@ -1,0 +1,41 @@
+{
+  "schema": "ADAN_CHART_FEATURES_V2",
+  "rule": "Every value at decision time t uses only bars closed at or before t, per timeframe. Fractal pivots confirmed with lag k=2. Williams lines unshifted. HTF contributions use the last CLOSED HTF bar only (ADAN windows already guarantee this).",
+  "blocks": {
+    "chart_features_5m": "15 causal features computed on 5m bars (same primitive function)",
+    "chart_features_1h": "15 causal features computed on 1h bars",
+    "chart_features_4h": "15 causal features computed on 4h bars",
+    "chart_features_1d": "OPTIONAL block (official strict BTC run provides 1d; base ADAN provides 5m/1h/4h)",
+    "general": "TF-invariant aggregates: per-feature mean across TF blocks (general_<feature>_mean) - same mono-TF logic, portable",
+    "inter": "Cross-TF at decision timestamp: inter_<feature>_mean / _count_positive / _all_positive per shared feature, inter_alligator_aligned_bullish, inter_n_timeframes; strategy-level confluence (HTF level x LTF trigger) is computed by detectors in catalog INTER class"
+  },
+  "per_timeframe_features": [
+    {"name": "atr", "unit": "price"},
+    {"name": "dist_nearest_support_atr", "unit": "ATR multiple"},
+    {"name": "dist_nearest_resistance_atr", "unit": "ATR multiple"},
+    {"name": "support_touch_count", "unit": "count"},
+    {"name": "alligator_lips_gt_teeth", "unit": "0/1"},
+    {"name": "alligator_teeth_gt_jaw", "unit": "0/1"},
+    {"name": "alligator_spread_atr", "unit": "ATR multiple"},
+    {"name": "bb_percent_b", "unit": "ratio"},
+    {"name": "bb_width", "unit": "ratio"},
+    {"name": "ttm_squeeze_on", "unit": "0/1"},
+    {"name": "pin_bar_bullish", "unit": "0/1"},
+    {"name": "pin_bar_bearish", "unit": "0/1"},
+    {"name": "engulfing_bullish", "unit": "0/1"},
+    {"name": "inside_bar", "unit": "0/1"},
+    {"name": "body_ratio", "unit": "ratio"}
+  ],
+  "classification_files": {
+    "classification_timeframes.json": "strategies annotated OBS_<TF>/GENERAL/INTER + inter pattern templates",
+    "strategies_by_timeframe.csv": "flat strategy classification",
+    "INDEX_BY_TIMEFRAME.md": "counts + exhaustive INTER list + OBS counts"
+  },
+  "next_features_queue": [
+    "fib_retracement_level", "in_fib_golden_pocket_50_618", "dist_fib_618_atr",
+    "swing_structure_state (HH/HL/LH/LL)", "bars_since_bos", "bars_since_choch",
+    "sweep_flag", "in_fvg", "in_order_block", "bb_width_percentile_100",
+    "divergence_strengths (rsi/macd/cci)", "dist_vwap_sigma", "dist_poc_atr",
+    "inter_htf_bias", "inter_htf_level_dist_x_ltf_trigger"
+  ]
+}
