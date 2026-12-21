@@ -83,8 +83,8 @@ def main():
     #   MFE p50/p75/p90 = 0.5813% / 1.2018% / 2.2131%
     #   |MAE| p50/p75/p90 = 0.5932% / 1.2400% / 2.3436%
     # The action domain therefore spans the statistically reachable p50..p90
-    # region instead of the previous arbitrary 6% ceiling. TP floor remains
-    # 0.60%, the economic floor imposed by 1.2 x round-trip fees (0.50%).
+    # region instead of the previous arbitrary 6% ceiling. The active BTC TP floor is 1.35%.
+    # The 0.60% fee-based reference is not the configured lower bound.
     # DOGE retains its own frozen domain until the same horizon-conditioned
     # matrix is rerun for DOGE; this launch is BTC-only.
     _SLTP = {
