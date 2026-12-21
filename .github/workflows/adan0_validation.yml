@@ -5,9 +5,9 @@ name: ADAN0 Validation
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, 'ci/**']
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, 'ci/**']
 
 permissions:
   contents: read
@@ -23,10 +23,10 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: "pip"

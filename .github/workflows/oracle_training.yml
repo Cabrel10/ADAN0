@@ -35,12 +35,12 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           persist-credentials: ${{ github.event_name == 'workflow_dispatch' && inputs.commit_to_repo == 'true' }}
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: "pip"
@@ -92,7 +92,7 @@ jobs:
           echo "Oracle: $SIZE bytes, sha256=${SHA:0:12}…"
 
       - name: Upload artifact (persistent name)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: oracle-trained-latest
           path: |
@@ -104,7 +104,7 @@ jobs:
           overwrite: true
 
       - name: Upload artifact (versioned by run number)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: oracle-trained-run-${{ github.run_number }}
           path: |
