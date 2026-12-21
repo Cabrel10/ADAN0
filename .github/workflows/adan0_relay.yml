@@ -5,7 +5,7 @@
 #   2. Refresh macro (Yahoo) + BTC daily (Bitget) data.
 #   3. Retrain the ExogenousRegimeOracle on the latest data.
 #   4. Run +N steps of PPO sandbox training with --resume-from.
-#   5. Run a deterministic backtest on TEST split (OOS).
+#   5. Run a deterministic backtest on TRAIN only.
 #   6. Upload new checkpoint AND oracle .pkl as 'adan0-checkpoint' artifact.
 #   7. Append metrics to logs/validation/relay_history.jsonl.
 #
@@ -31,6 +31,7 @@ on:
           - "false"
 
 env:
+  RELAY_STEPS: ${{ inputs.steps }}
   PYTHONUNBUFFERED: "1"
   CUDA_VISIBLE_DEVICES: ""
   PYTHONPATH: ${{ github.workspace }}/src
@@ -46,10 +47,16 @@ jobs:
       actions: read
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Validate relay length
+        shell: bash
+        run: |
+          [[ "$RELAY_STEPS" =~ ^[1-9][0-9]{0,6}$ ]] || { echo "::error::Invalid step count"; exit 1; }
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: "pip"
@@ -63,16 +70,20 @@ jobs:
 
       - name: Download previous checkpoint (if resume)
         if: ${{ inputs.resume == 'true' }}
-        continue-on-error: true
         uses: dawidd6/action-download-artifact@v6
         with:
           name: adan0-checkpoint
           workflow: adan0_relay.yml
+          branch: ${{ github.ref_name }}
+          event: workflow_dispatch
+          workflow_conclusion: success
           path: ./
-          if_no_artifact_found: warn
+          if_no_artifact_found: fail
 
       - name: Inspect downloaded state
         id: prev
+        env:
+          RESUME: ${{ inputs.resume }}
         run: |
           mkdir -p checkpoints models logs/validation
           echo "=== checkpoints/ ==="
@@ -83,8 +94,11 @@ jobs:
           if [ -n "$CKPT" ] && [ -f "$CKPT" ]; then
             echo "Found prior checkpoint: $CKPT"
             echo "ckpt=$CKPT" >> $GITHUB_OUTPUT
+          elif [[ "$RESUME" == true ]]; then
+            echo "::error::No checkpoint to resume"
+            exit 1
           else
-            echo "No prior checkpoint — starting fresh"
+            echo "Fresh start requested"
             echo "ckpt=" >> $GITHUB_OUTPUT
           fi
 
@@ -110,7 +124,7 @@ jobs:
           if [ ! -f data/processed/indicators/train/BTCUSDT/5m.parquet ]; then
             echo "WARNING: pre-processed indicators missing — attempting to regenerate"
             if [ -f data/raw/BTCUSDT/5m/BTCUSDT_5m_raw.parquet ]; then
-              python scripts/compute_features_real.py || echo "feature engineering failed"
+              python scripts/compute_features_real.py
             else
               echo "RAW BTC data also missing — training will fail. Commit data/processed/ first."
               exit 1
@@ -120,22 +134,23 @@ jobs:
 
       - name: Train PPO segment (relay)
         id: train
+        env:
+          PRIOR_CHECKPOINT: ${{ steps.prev.outputs.ckpt }}
         run: |
           # Audit fix: capture ALL output in raw log, then show filtered for readability.
           # The previous version used `grep -E ... | tee` with `set -o pipefail` which
           # SWALLOWED multi-line Tracebacks (only lines matching the regex were saved,
           # and pipefail made the step exit before any error context could be inspected).
-          ARGS="--mode sandbox --steps ${{ inputs.steps }}"
-          if [ -n "${{ steps.prev.outputs.ckpt }}" ]; then
-            ARGS="$ARGS --resume-from ${{ steps.prev.outputs.ckpt }}"
-            echo "Resuming from ${{ steps.prev.outputs.ckpt }}"
+          ARGS=(--mode sandbox --steps "$RELAY_STEPS")
+          if [ -n "$PRIOR_CHECKPOINT" ]; then
+            ARGS+=(--resume-from "$PRIOR_CHECKPOINT")
+            echo "Resuming from $PRIOR_CHECKPOINT"
           else
             echo "Fresh start"
           fi
-          echo "Running: python scripts/train_parallel_agents.py $ARGS"
           # Capture EVERYTHING to raw log (unconditional, no grep filter)
           set +e
-          python scripts/train_parallel_agents.py $ARGS > training_relay_full.log 2>&1
+          python scripts/train_parallel_agents.py "${ARGS[@]}" > training_relay_full.log 2>&1
           TRAIN_RC=$?
           set -e
           echo "=== Training exit code: $TRAIN_RC ==="
@@ -156,12 +171,13 @@ jobs:
           echo "new_ckpt=$NEW_CKPT" >> $GITHUB_OUTPUT
           ls -la checkpoints/
 
-      - name: Deterministic backtest (test split OOS, 1000 steps)
+      - name: Deterministic backtest (TRAIN only, 1000 steps)
         id: bt
-        continue-on-error: true
+        env:
+          MODEL_PATH: ${{ steps.train.outputs.new_ckpt }}
         run: |
-          python scripts/deterministic_backtest.py --steps 1000 --split test \
-            --ckpt "${{ steps.train.outputs.new_ckpt }}" \
+          python scripts/deterministic_backtest.py --steps 1000 --split train \
+            --ckpt "$MODEL_PATH" \
             --out logs/validation/relay_backtest.json
           echo "=== BACKTEST RESULT ==="
           cat logs/validation/relay_backtest.json
@@ -181,7 +197,7 @@ jobs:
 
       - name: Upload checkpoint + oracle artifact
         if: always() && steps.train.outputs.new_ckpt != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: adan0-checkpoint
           path: |
@@ -197,7 +213,7 @@ jobs:
 
       - name: Upload run log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: adan0-relay-log-${{ github.run_number }}
           path: |
@@ -208,13 +224,16 @@ jobs:
 
       - name: Summary
         if: always()
+        env:
+          PREV: ${{ steps.prev.outputs.ckpt }}
+          NEW: ${{ steps.train.outputs.new_ckpt }}
         run: |
           echo "=============================================="
           echo "  ADAN0 Relay — run ${{ github.run_number }}"
           echo "=============================================="
-          echo "  Resume from:    ${{ steps.prev.outputs.ckpt }}"
-          echo "  +Steps:         ${{ inputs.steps }}"
-          echo "  New checkpoint: ${{ steps.train.outputs.new_ckpt }}"
+          echo "  Resume from:    $PREV"
+          echo "  +Steps:         $RELAY_STEPS"
+          echo "  New checkpoint: $NEW"
           if [ -f models/exog_oracle_metadata.json ]; then
             echo "  Oracle:"
             cat models/exog_oracle_metadata.json

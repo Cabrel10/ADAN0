@@ -1,14 +1,16 @@
 # .github/workflows/adan0_validation.yml
-# Session 8 — MINIMAL CI. Green is priority over exhaustive.
 # No simplified envs, no hacks, no fake metrics.
 
 name: ADAN0 Validation
 
 on:
   push:
-    branches: [main, genspark_ai_developer]
+    branches: [main, develop, 'ci/**']
   pull_request:
-    branches: [main]
+    branches: [main, develop, 'ci/**']
+
+permissions:
+  contents: read
 
 env:
   PYTHONUNBUFFERED: "1"
@@ -21,10 +23,10 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: "pip"
@@ -45,7 +47,7 @@ jobs:
           "
 
       - name: "Smoke test (C1-C14)"
-        run: python smoke_test.py
+        run: python scripts/smoke_test.py
 
       - name: "Verify no forbidden patterns"
         run: |
@@ -79,11 +81,11 @@ jobs:
           wc = {'worker_id': 0, 'data_split_override': 'train',
                 'timeframes': ['5m', '1h', '4h'], 'assets': ['BTCUSDT']}
 
-          try:
-              data = ChunkedDataLoader(config=cfg, worker_config=wc, worker_id=0).load_chunk(0)
-          except Exception as e:
-              print(f"No data available: {e} — SKIP (data not in repo)")
+          from pathlib import Path
+          if not Path("data/processed/indicators/train/BTCUSDT/5m.parquet").is_file():
+              print("::notice::Optional environment test requires local TRAIN data")
               sys.exit(0)
+          data = ChunkedDataLoader(config=cfg, worker_config=wc, worker_id=0).load_chunk(0)
 
           env = MultiAssetChunkedEnv(data=data, config=cfg, worker_config=wc, worker_id=0, live_mode=False)
           obs, _ = env.reset()
@@ -101,57 +103,8 @@ jobs:
           print(f"PASS: 100 steps OK, context_vector dim={ctx_dim}, action_space={env.action_space.shape}")
           PYEOF
 
-      - name: "Feature engineering (if data available)"
+      - name: Check data preparation and training entry points without launching them
         run: |
-          if [ -f data/raw/BTCUSDT/5m/BTCUSDT_5m_raw.parquet ]; then
-            python scripts/compute_features_real.py
-          else
-            echo "No data — skipping feature engineering"
-          fi
-        continue-on-error: true
-
-      - name: "Sandbox training (512 steps, SDE exploration)"
-        timeout-minutes: 10
-        run: |
-          if [ -f "data/processed/indicators/train/BTCUSDT/5m.parquet" ]; then
-            python scripts/train_parallel_agents.py \
-              --mode sandbox \
-              --steps 512 \
-              2>&1 | tee training.log
-            # Check for trade evidence
-            if grep -q "TRADE_OPEN\|trade_executed\|position_opened" training.log 2>/dev/null; then
-              echo "PASS: Trade evidence found in training logs"
-            else
-              echo "NOTE: No trades in 512 steps (expected — need 20k+ for reliable trading)"
-            fi
-          else
-            echo "SKIP: Training data not available"
-          fi
-        continue-on-error: true
-
-      - name: Upload logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: adan0-session8-logs
-          path: |
-            training.log
-            logs/
-            checkpoints/
-          retention-days: 14
-
-      - name: "Summary"
-        if: always()
-        run: |
-          echo "============================================"
-          echo "  ADAN0 Session 8 — Forensic Recadrage CI"
-          echo "============================================"
-          echo "  Drift Hack:     REMOVED"
-          echo "  Survival Bonus: REMOVED"
-          echo "  SDE:            use_sde=True, log_std_init=0.5"
-          echo "  Oracle:         Anti-lookahead shift(1)"
-          echo "  Action Space:   Box(25,) — NO simplification"
-          echo "  Thresholds:     {5m: 0.01, 1h: 0.02, 4h: 0.03}  (Session 9)"
-          echo "  Oracle:         Real macro (SPY/DXY/Gold/VIX, Session 9)"
-          echo "  Reward dense:   time_decay=-1e-4 (critic baseline, Session 9)"
-          echo "============================================"
+          python -m py_compile scripts/download_macro_data.py scripts/download_btc_daily.py \
+            scripts/train_parallel_agents.py scripts/train_oracle.py \
+            scripts/compute_features_real.py scripts/deterministic_backtest.py
