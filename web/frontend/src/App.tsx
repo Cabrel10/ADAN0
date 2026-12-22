@@ -23,4 +23,4 @@ export default function App(){
  <a href="#trades"><svg width="26" height="26" viewBox="0 0 30 30"><path fill="#6c9bff" d="M1 26L14 3h4l-4 12-6 11z"/><path fill="#38d9ba" d="M12 26l6-15 11 15h-7l-4-6-2 6z"/></svg> ADAN</a>
  <span>{pages[i][1]}</span><small>SPOT　 /　 SIMULATION</small></header>
  <nav className={menu?'opened':''}>{pages.map(([slug,label,path],j)=><a key={slug} href={'#'+slug} onClick={()=>toggle(false)} aria-current={i===j?'page':undefined}><svg viewBox="0 0 24 24"><path d={path}/></svg>{label}</a>)}<a href="/cycles18.html"><svg viewBox="0 0 24 24"><path d="M3 20h18M5 16V8m6 10V3m6 13V6"/></svg>Analyse des cycles</a></nav>
-<main>{i===pages.length-1?<LiveTrade/>:<Skills page={i}/>}</main></div>}
+<main>{i===2?<><LiveTrade/><Skills page={i}/></>:i===pages.length-1?<LiveTrade/>:<Skills page={i}/>}</main></div>}
