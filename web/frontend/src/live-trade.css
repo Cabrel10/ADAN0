@@ -1,0 +1,39 @@
+/* LiveTrade (D5c telemetry) — dark terminal theme, coherent with skills.css */
+.lt{color:#dbe7f5;background:#0b1220;border:1px solid #1e2c42;border-radius:10px;padding:14px;margin:12px 0}
+.lt .up{color:#39d7b2}.lt .down{color:#fb7e87}.lt .warn{color:#f5a623}
+.lt-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px}
+.lt-head h2,.lt-head h3{margin:0;font-size:18px}
+.lt-head h2 span{color:#8aa3bf;font-size:13px}
+.lt-head small{color:#8aa3bf}
+.lt-tag{background:#132238;border:1px solid #26405f;color:#9fc3ee;border-radius:999px;padding:2px 10px;font-size:12px;margin:2px}
+.lt-progress{height:8px;background:#132238;border-radius:99px;overflow:hidden;margin:8px 0 12px}
+.lt-progress>div{height:100%;background:linear-gradient(90deg,#2e7fd9,#39d7b2)}
+.lt-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:12px}
+.lt-stats>div{background:#111a2b;border:1px solid #1e2c42;border-radius:8px;padding:8px 10px;color:#8aa3bf;font-size:12px}
+.lt-stats b{display:block;color:#eef5ff;font-size:17px;margin:2px 0}
+.lt-stats small{color:#7186a3}
+.lt-layout{display:grid;grid-template-columns:1.6fr 1fr;gap:12px}
+@media(max-width:900px){.lt-layout{grid-template-columns:1fr}}
+.lt-box{background:#111a2b;border:1px solid #1e2c42;border-radius:10px;padding:12px;margin-bottom:12px}
+.lt-box h3{margin:0 0 8px;font-size:15px}
+.lt-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+.lt-tabs button{background:#132238;color:#9fc3ee;border:1px solid #26405f;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:12px}
+.lt-tabs button[aria-pressed="true"]{background:#1d4e79;color:#fff;border-color:#2e7fd9}
+.lt-graph svg{width:100%;height:auto;display:block}
+.lt-read{display:flex;gap:14px;flex-wrap:wrap;color:#8aa3bf;font-size:12px;margin-bottom:4px}
+.lt-curve{background:#0d1626;border:1px solid #1e2c42;border-radius:8px;padding:6px 10px;margin-top:8px}
+.lt-curve svg{width:100%;height:45px}
+.lt-curve small{color:#7186a3}
+.lt-line{display:flex;justify-content:space-between;gap:12px;padding:3px 0;border-bottom:1px solid #16233a;font-size:13px}
+.lt-line span{color:#8aa3bf}.lt-line b{color:#eef5ff;font-weight:600}
+.lt-action{display:flex;justify-content:space-between;align-items:baseline;background:#132238;border-radius:8px;padding:8px 12px;margin:8px 0}
+.lt-action b{font-size:17px}.lt-action span{color:#8aa3bf;font-size:12px}
+.lt-grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.lt-values{max-height:320px;overflow:auto}
+.lt-scroll{max-height:300px;overflow:auto}
+.lt-scroll table{width:100%;border-collapse:collapse;font-size:12px}
+.lt-scroll th,.lt-scroll td{padding:4px 6px;border-bottom:1px solid #16233a;text-align:left}
+.lt-scroll th{color:#8aa3bf;font-weight:600}
+.lt input[type="search"]{width:100%;background:#0d1626;border:1px solid #26405f;border-radius:6px;color:#eef5ff;padding:6px 10px;margin:6px 0}
+.lt p{color:#a9bed8;font-size:13px}
+.lt small{color:#7186a3}
