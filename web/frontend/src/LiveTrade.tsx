@@ -156,8 +156,8 @@ export default function LiveTrade(){
  <div className="lt-stats">
  <div>Capital chaîné <b className={tone(d.linked_equity-20.5)}>{fmt(d.linked_equity,4)}</b><small>{pct(d.linked_equity/20.5-1)} depuis 20,50</small></div>
  <div>Équité du mois <b>{fmt(d.equity,4)}</b><small>Segment {d.month_id+1} · {d.timestamp.slice(0,7)}</small></div>
- <div>Repli du pic <b className={d.linked_dd>=.20?'warn':''}>{pct(d.linked_dd)}</b><small>Max. {pct(d.linked_max_dd)}</small></div>
- <div>Frais cumulés <b>{fmt(d.cumulative_fees,4)}</b><small>{d.cumulative_closes} cycles clos</small></div>
+ <div>Repli chaîné depuis le pic <b className={d.linked_dd>=.20?'warn':''}>{pct(d.linked_dd)}</b><small>Max. chaîné {pct(d.linked_max_dd)}</small></div>
+ <div>Frais cumulés (tous segments) <b>{fmt(d.cumulative_fees,4)}</b><small>{d.cumulative_closes} cycles clos cumulés</small></div>
  <div>Crédits sur 48 h <b>{d.credits} / 3</b><small>Palier {d.tier+1} sur 5</small></div>
  </div>
  <div className="lt-layout">
