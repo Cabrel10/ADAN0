@@ -1,0 +1,45 @@
+.skills{min-height:calc(100vh - 54px);--height:clamp(360px,51vh,760px);background:#0e1521}
+.skills .key,.skills .tools{display:flex;align-items:center;flex-wrap:wrap;gap:7px 14px;border-bottom:1px solid #233043}
+.skills .key{padding:11px 16px;color:#a6b7ce;font-size:12px}
+.skills .summary{background:#121f30;box-shadow:inset 3px 0 #5d9cff}
+.skills .key b,.skills .kv b{color:#e0ebff}
+.skills .key button,.skills .key a{color:#8fbcff;margin-left:auto}
+.skills .tools{gap:5px;padding:9px 12px}
+.skills .tools small{margin-left:auto}
+.skills .readout{min-height:30px;padding:6px 12px;font-size:12px;white-space:pre-wrap}
+.skills .kv{padding:8px 14px;gap:10px;flex-wrap:wrap}
+.skills .kv b{text-align:right}
+.skills .ledger{max-height:390px;overflow:auto;scrollbar-color:#344963 #101721}
+.skills .ledger th{background:#152134;position:sticky;top:0;color:#acc0dc;z-index:1}
+.skills .ledger td,.skills .ledger th{padding:10px 15px;text-align:right;white-space:nowrap;border-bottom:1px solid #1b293a;font-size:12px}
+.skills .ledger button{color:#8cbaff}
+.skills .ledger tr:has(button){cursor:pointer}
+.skills .signal{margin:14px;padding:12px;background:#17273c;color:#d9e9ff;border-left:3px solid #79acff;border-radius:5px;font-size:13px}
+.skills .signal b{color:#8ebeff}
+.skills .picks{max-height:195px}
+.skills .gridinfo{display:grid;grid-template-columns:1fr 1fr}
+.skills h3{background:#131e2f}
+.skills .plot{background:#0d1420}
+.skills .tools button:disabled{opacity:.4}
+.skills .tools select{margin-left:8px}
+.skills p{padding:13px 16px;line-height:1.65}
+.skills .tools button:focus-visible,.skills select:focus-visible{outline:2px solid #679aff}
+@media(max-width:800px){.skills{--height:365px}.skills .signal{grid-column:1/-1;margin:8px}.skills .kv{font-size:12px;gap:4px;padding:6px 12px}.skills .gridinfo{display:block}.skills .tools{padding:7px;gap:3px}.skills .key{gap:6px 12px;padding:9px 12px}.skills .key button{margin-left:0}.skills .readout{min-height:48px}.skills .tools small{font-size:11px}.skills .kv b{text-align:left}.skills .tools button{padding:6px 8px}.skills .ticker select{width:42%}}
+
+.skills .picks .loss{color:#ff7d8e}.skills .picks .gain{color:#21d4ad}.skills .kv b{font-weight:550}.skills .tools strong{padding:0 5px}.skills .readout{padding-right:10px}.skills .gridinfo>div{border:1px solid #233043}.skills .summary{min-height:50px}.skills .ledger table{font-variant-numeric:tabular-nums}
+@media(max-width:480px){.skills .pair small{display:none}.skills .ticker select{width:51%}.skills .ticker{gap:5px}.skills .tools button{font-size:12px}.skills .summary{font-size:11px}.skills .activity{font-size:10px}}
+.desk,.desk main,.skills,.skills .ledger,.skills .market,.skills aside,.skills .gridinfo>div,.skills .workspace{min-width:0;max-width:100%;box-sizing:border-box}
+.skills .workspace{grid-template-columns:minmax(0,1fr) clamp(254px,22vw,330px)}
+.skills .activity{margin-left:0;flex:1 1 300px;max-width:460px;text-align:right;overflow-wrap:anywhere}
+.skills .ticker{justify-content:space-between;padding:10px 16px;gap:12px}
+.skills .kv{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:7px;text-align:left}
+.skills .kv b{overflow-wrap:anywhere;text-align:right}
+.skills .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(152px,1fr));gap:10px;padding:14px}
+.skills .cards>div{border:1px solid #263850;border-radius:8px;background:#121f30;padding:14px;color:#b0c1d8;font-size:12px}
+.skills .cards strong{display:block;color:#eaf2ff;font-size:20px;margin-top:6px}
+.skills .ledger th,.skills .ledger td{padding:9px clamp(5px,.65vw,13px);font-size:clamp(11px,.88vw,13px)}
+.skills .ledger td:first-child,.skills .ledger th:first-child{text-align:left}.skills .ledger th:last-child,.skills .ledger td:last-child{position:sticky;right:0;background:#142239;box-shadow:-3px 0 8px #08111b66}
+.skills .ledger th:last-child{z-index:3}
+.skills .alert{background:#35291a;color:#ffcf84;border-left:3px solid #d39343}
+.skills .summary{gap:8px 14px}
+@media(max-width:800px){.skills .ticker{gap:6px;padding:9px}.skills .activity{text-align:left;max-width:100%;flex-basis:100%}.skills .kv{display:flex;align-items:flex-start}.skills .kv b{text-align:left}.skills .gridinfo .kv{flex-direction:row}.skills .cards{padding:9px;gap:6px;grid-template-columns:1fr 1fr}.skills .cards>div{padding:8px}.skills .cards strong{font-size:16px}.skills .ledger th:last-child,.skills .ledger td:last-child{max-width:90px;white-space:normal;overflow-wrap:anywhere}}
