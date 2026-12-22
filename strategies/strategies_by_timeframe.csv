@@ -1,0 +1,243 @@
+id,name,family,applicable_timeframes,observation_classes,general,inter,inter_combo,session_specific
+S001,Horizontal SR Bounce (2+ taps),GEOMETRY_SR_FIB,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S002,Horizontal SR Fade at Resistance,GEOMETRY_SR_FIB,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S003,SR Breakout and Retest Flip,GEOMETRY_SR_FIB,1h+4h,OBS_1H+OBS_4H,False,True,1h+4h,False
+S004,Range Fade Boundaries,GEOMETRY_SR_FIB,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S005,Fibonacci Golden Pocket Pullback 50-61.8,GEOMETRY_SR_FIB,4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S006,Fibonacci Shallow Retracement 23.6-38.2,GEOMETRY_SR_FIB,4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S007,Fibonacci Deep Retracement 61.8-78.6,GEOMETRY_SR_FIB,4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S008,Fibonacci Extension Measured Move,GEOMETRY_SR_FIB,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S009,Fibonacci Confluence (Fib+SR+Trendline),GEOMETRY_SR_FIB,4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S010,Fibonacci Time Zones / Time Projection,GEOMETRY_SR_FIB,1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S011,Trendline Bounce (2+ touches),GEOMETRY_SR_FIB,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S012,Trendline Break and Retest,GEOMETRY_SR_FIB,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S013,Rising/Falling Channel Support Bounce,GEOMETRY_SR_FIB,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S014,Channel Breakout (Donchian-like geometry),GEOMETRY_SR_FIB,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S015,Supply/Demand Zone Bounce,GEOMETRY_SR_FIB,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S016,Liquidity Sweep and Reintegration,GEOMETRY_SR_FIB,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S017,BOS Trend Continuation Pullback,GEOMETRY_SR_FIB,1h+4h+5m,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S018,CHoCH Reversal Pullback,GEOMETRY_SR_FIB,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S019,Equal Highs/Liquidity Pool Raid Reversal,GEOMETRY_SR_FIB,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S020,Premium/Discount Zone Mean Reversion,GEOMETRY_SR_FIB,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S021,Fair Value Gap Mitigation Entry,GEOMETRY_SR_FIB,5m+1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S022,Order Block Mitigation Entry,GEOMETRY_SR_FIB,5m+1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S023,Breaker Block Retest,GEOMETRY_SR_FIB,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S024,Mitigation Block Retest,GEOMETRY_SR_FIB,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S025,Inversion Fair Value Gap,GEOMETRY_SR_FIB,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S026,Session High/Low Sweep Reversal,GEOMETRY_SR_FIB,5m+1h,OBS_5M+OBS_1H,False,False,,True
+S027,Round Number Rejection (10k/50k BTC levels),GEOMETRY_SR_FIB,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S028,Prior Day/Week High-Low Bounce,GEOMETRY_SR_FIB,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S029,Williams Alligator Awakening,TREND_SYSTEMS,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S030,Turtle Donchian 20 Breakout,TREND_SYSTEMS,1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S031,Turtle Donchian 55 Breakout,TREND_SYSTEMS,1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S032,Donchian Exit Opposite 10/20,TREND_SYSTEMS,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S033,Ichimoku Cloud Breakout + Tenkan>Kijun,TREND_SYSTEMS,4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S034,Ichimoku Kijun Bounce,TREND_SYSTEMS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S035,EMA 20/50/200 Bull Alignment Pullback,TREND_SYSTEMS,1h+4h+1d,OBS_1H+OBS_4H+OBS_1D,False,True,1h+4h+1d,False
+S036,EMA Golden Cross Continuation,TREND_SYSTEMS,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S037,SuperTrend Flip Long,TREND_SYSTEMS,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S038,ADX DI Directional Strength Filter+Trigger,TREND_SYSTEMS,4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S039,MACD Trend Pullback Zero-Line Bounce,TREND_SYSTEMS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S040,Parabolic SAR Flip with Trend Filter,TREND_SYSTEMS,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S041,Kaufman Adaptive MA (KAMA) Pullback,TREND_SYSTEMS,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S042,Hull MA Trend Ride,TREND_SYSTEMS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S043,TEMA Triple EMA Pullback,TREND_SYSTEMS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S044,Linear Regression Channel Ride,TREND_SYSTEMS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S045,Awesome Oscillator Zero-Line Pullback,TREND_SYSTEMS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S046,Gann Fan Bounce (1x1),TREND_SYSTEMS,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S047,Hurst / Time Cycle Upswing Window,TREND_SYSTEMS,1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S048,Moving Average Ribbon Extension,TREND_SYSTEMS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S049,Breakout Above 200DMA Pullback,TREND_SYSTEMS,1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S050,Higher Highs Structure Ride (Dow),TREND_SYSTEMS,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S051,Moving Average Cluster Compression Breakout,TREND_SYSTEMS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S052,Volume-Confirmed Trend Day Continuation,TREND_SYSTEMS,1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S053,Chandelier Exit Trailing System,TREND_SYSTEMS,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S054,Three Moving Average Funnel (5/13/34),TREND_SYSTEMS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S055,Ichimoku + Donchian Confluence Breakout,TREND_SYSTEMS,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S056,Trend Strength Persistence (ADX slope),TREND_SYSTEMS,4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S057,Bollinger Mean Reversion at Lower Band,VOLATILITY_BANDS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S058,Bollinger Upper-Band Walk Ride,VOLATILITY_BANDS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S059,Bollinger Squeeze Breakout,VOLATILITY_BANDS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S060,TTM Squeeze Release,VOLATILITY_BANDS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S061,Keltner Channel Breakout,VOLATILITY_BANDS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S062,MA Envelope Lower Bounce in Uptrend,VOLATILITY_BANDS,4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S063,MA Envelope Upper Breakout Momentum,VOLATILITY_BANDS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S064,ATR Channel Breakout (Highest High - n*ATR),VOLATILITY_BANDS,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S065,NR7 / Inside Compression Breakout,VOLATILITY_BANDS,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S066,Volatility Contraction Pattern (VCP) Base Breakout,VOLATILITY_BANDS,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S067,Bollinger %B Tag at SR Confluence,VOLATILITY_BANDS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S068,GARCH Sigma Regime Sizing Breakout,VOLATILITY_BANDS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S069,Realized Vol Compression to Expansion,VOLATILITY_BANDS,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S070,Volatility Band Walk Exit (Midline Cross),VOLATILITY_BANDS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S071,Standard Deviation Channel Mean Reversion (2sigma),VOLATILITY_BANDS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S072,Donchian + ATR Position Sizing Volatility Target,VOLATILITY_BANDS,1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S073,Opening Range Volatility Expansion,VOLATILITY_BANDS,1h+5m,OBS_5M+OBS_1H,False,True,5m+1h,True
+S074,EGARCH Shock Fade,VOLATILITY_BANDS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S075,Double Bottom (W) Neckline Break,CHART_PATTERNS,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S076,Double Top (M) Neckline Break,CHART_PATTERNS,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S077,Triple Bottom Breakdown-Up,CHART_PATTERNS,4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S078,Triple Top Breakdown-Down,CHART_PATTERNS,4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S079,Inverse Head and Shoulders,CHART_PATTERNS,4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S080,Head and Shoulders Top,CHART_PATTERNS,4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S081,Ascending Triangle Breakout,CHART_PATTERNS,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S082,Descending Triangle Breakdown,CHART_PATTERNS,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S083,Symmetrical Triangle Breakout,CHART_PATTERNS,1h+4h,OBS_1H+OBS_4H,False,True,1h+4h,False
+S084,Bull Flag Continuation,CHART_PATTERNS,1h+4h+5m,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S085,Bear Flag Continuation,CHART_PATTERNS,1h+4h+5m,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S086,Bull Pennant,CHART_PATTERNS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S087,Bear Pennant,CHART_PATTERNS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S088,Falling Wedge Reversal,CHART_PATTERNS,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S089,Rising Wedge Reversal,CHART_PATTERNS,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S090,Rectangle Range Breakout,CHART_PATTERNS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S091,Cup and Handle Breakout,CHART_PATTERNS,1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S092,Rounded Bottom (Saucer) Neckline Break,CHART_PATTERNS,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S093,V-Bottom Reversal Compression,CHART_PATTERNS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S094,Diamond Top/Bottom Breakout,CHART_PATTERNS,4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S095,Broadening Formation Breakout Fade,CHART_PATTERNS,4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S096,Island Reversal Gap,CHART_PATTERNS,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S097,Breakaway Gap Continuation,CHART_PATTERNS,1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S098,Runaway Gap Continuation,CHART_PATTERNS,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S099,Exhaustion Gap Fade,CHART_PATTERNS,1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S100,Measured Move Box (Base Breakout),CHART_PATTERNS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S101,Coil / Volatility Contraction Base,CHART_PATTERNS,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S102,Three Drives Pattern (TTT),CHART_PATTERNS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S103,Ascending Channel Flag Breakout,CHART_PATTERNS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S104,Descending Channel Bounce,CHART_PATTERNS,1h+4h,OBS_1H+OBS_4H,False,True,1h+4h,False
+S105,Rising Channel Breakdown Exit/Short,CHART_PATTERNS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S106,Megaphone Failure Fade,CHART_PATTERNS,4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S107,Pin Bar at Support/Fibonacci,CANDLE_TRIGGERS,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S108,Bullish Engulfing at Support,CANDLE_TRIGGERS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S109,Bearish Engulfing at Resistance,CANDLE_TRIGGERS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S110,Morning Star at Base,CANDLE_TRIGGERS,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S111,Evening Star at Top,CANDLE_TRIGGERS,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S112,Three White Soldiers Pullback End,CANDLE_TRIGGERS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S113,Three Black Crows Top,CANDLE_TRIGGERS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S114,Inside Bar Breakout in Trend,CANDLE_TRIGGERS,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S115,Outside Bar Reversal at Level,CANDLE_TRIGGERS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S116,Harami at Support/Resistance,CANDLE_TRIGGERS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S117,Piercing Line / Dark Cloud Cover at Level,CANDLE_TRIGGERS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S118,Doji at Trend Exhaustion + Divergence,CANDLE_TRIGGERS,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S119,Marubozu Momentum Continuation,CANDLE_TRIGGERS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S120,Hammer After Liquidity Sweep,CANDLE_TRIGGERS,1h+5m,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S121,Tweezer Bottoms at Support,CANDLE_TRIGGERS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S122,Kicking Signal at Climax,CANDLE_TRIGGERS,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S123,Stick Sandwich / Matching Low Structure,CANDLE_TRIGGERS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S124,Rise/Fall Three Methods Continuation,CANDLE_TRIGGERS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S125,RSI Bullish Divergence at Support,OSCILLATORS_DIVERGENCE,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S126,RSI Bearish Divergence at Resistance,OSCILLATORS_DIVERGENCE,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S127,MACD Bullish Divergence,OSCILLATORS_DIVERGENCE,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S128,Stochastic Bullish Divergence,OSCILLATORS_DIVERGENCE,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S129,CCI Divergence Reversal,OSCILLATORS_DIVERGENCE,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S130,Connors RSI(2) Oversold in Uptrend,OSCILLATORS_DIVERGENCE,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S131,RSI(14) Oversold Bounce in Range,OSCILLATORS_DIVERGENCE,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S132,RSI Overbought Fade in Range,OSCILLATORS_DIVERGENCE,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S133,Stochastic Fast Cross from Oversold in Uptrend,OSCILLATORS_DIVERGENCE,1h+4h,OBS_1H+OBS_4H,False,True,1h+4h,False
+S134,Williams %R Range Reversal,OSCILLATORS_DIVERGENCE,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S135,Rate of Change Momentum Thrust,OSCILLATORS_DIVERGENCE,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S136,Fisher Transform Reversal at Level,OSCILLATORS_DIVERGENCE,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S137,Awesome Oscillator Saucer in Trend,OSCILLATORS_DIVERGENCE,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S138,MACD Zero-Line Pullback Continuation,OSCILLATORS_DIVERGENCE,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S139,Hidden Bullish Divergence (Trend Continuation),OSCILLATORS_DIVERGENCE,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S140,Hidden Bearish Divergence (Trend Continuation),OSCILLATORS_DIVERGENCE,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S141,Volume-Price Divergence Climax,OSCILLATORS_DIVERGENCE,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S142,Momentum Decay Three Drives,OSCILLATORS_DIVERGENCE,4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S143,Stochastic Slow Trend Pullback,OSCILLATORS_DIVERGENCE,4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S144,RSI Range Failure Swings at Extremes,OSCILLATORS_DIVERGENCE,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S145,CCI Oversold Trend Pullback,OSCILLATORS_DIVERGENCE,1h+4h,OBS_1H+OBS_4H,False,True,1h+4h,False
+S146,Price vs RSI Ghost Divergence (Any-Pivot Decay),OSCILLATORS_DIVERGENCE,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S147,VWAP Bounce in Uptrend,VOLUME_FLOW,1h+5m,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S148,VWAP 2-Sigma Stretch Mean Reversion,VOLUME_FLOW,5m+1h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S149,Anchored VWAP from Swing Low Breakout,VOLUME_FLOW,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S150,Volume Profile VAL Bounce,VOLUME_FLOW,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S151,Volume Profile POC Magnet Rotation,VOLUME_FLOW,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S152,Volume Profile Breakout Acceptance (VAH),VOLUME_FLOW,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S153,Low Volume Node Traversal Momentum,VOLUME_FLOW,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S154,OBV Breakout Confirmation Trend,VOLUME_FLOW,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S155,OBV Bearish Divergence Fade,VOLUME_FLOW,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S156,CVD Bullish Divergence at Support,VOLUME_FLOW,1h+5m,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S157,"CVD Absorption (Delta up, price flat)",VOLUME_FLOW,5m+1h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S158,Volume Climax Capitulation Reversal,VOLUME_FLOW,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S159,Effort vs Result (VSA No Demand/Supply),VOLUME_FLOW,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S160,Upthrust / Downthrust after Range,VOLUME_FLOW,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S161,Accumulation/Distribution Line Trend Confirmation,VOLUME_FLOW,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S162,Money Flow Index Extremes in Range,VOLUME_FLOW,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S163,Chaikin Money Flow Zero Cross Trend,VOLUME_FLOW,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S164,Volume Spike Breakout of Base,VOLUME_FLOW,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S165,Dry-Up Pullback (Declining Volume in Base),VOLUME_FLOW,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S166,Gap-and-Go Volume Continuation,VOLUME_FLOW,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S167,ICT Order Block Entry (Displacement Origin),PRICE_ACTION_SMC,1h+4h+5m,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S168,ICT Fair Value Gap Entry,PRICE_ACTION_SMC,5m+1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S169,ICT Liquidity Raid + Market Structure Shift,PRICE_ACTION_SMC,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S170,ICT Breaker Block Reclaim,PRICE_ACTION_SMC,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S171,ICT Mitigation Block (Internal Shift Origin),PRICE_ACTION_SMC,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S172,ICT Inversion FVG Flip,PRICE_ACTION_SMC,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S173,ICT Turtle Soup (Fakeout of 20d Range),PRICE_ACTION_SMC,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S174,ICT Judas Swing (Intraday False Move),PRICE_ACTION_SMC,5m+1h,OBS_5M+OBS_1H,False,False,,True
+S175,ICT Kill Zone Displacement Entry,PRICE_ACTION_SMC,5m+1h,OBS_5M+OBS_1H,False,False,,True
+S176,ICT AMD: Accumulation-Manipulation-Distribution,PRICE_ACTION_SMC,1h+5m,OBS_5M+OBS_1H,False,False,,True
+S177,Inducement Trap Fade,PRICE_ACTION_SMC,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S178,Displacement + Follow-Through Continuation,PRICE_ACTION_SMC,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S179,Internal BOS Pullback in External Trend,PRICE_ACTION_SMC,1h+5m,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S180,External Liquidity Draw (HTF Target),PRICE_ACTION_SMC,1d+4h,OBS_4H+OBS_1D,False,True,4h+1d,False
+S181,Equal Highs Raid Short-Setup (Long-Only Exit Signal),PRICE_ACTION_SMC,4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S182,Unicorn Setup (OB+FVG Overlap),PRICE_ACTION_SMC,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S183,Volume Imbalance / Buy-Side Imbalance,PRICE_ACTION_SMC,5m+1h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S184,Opening Gap 9AM ICT Continuation,PRICE_ACTION_SMC,5m+1h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S185,Stop Hunt of Asia Range in London,PRICE_ACTION_SMC,5m+1h,OBS_5M+OBS_1H,False,False,,True
+S186,PDH/PDL Raid Reversal,PRICE_ACTION_SMC,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S187,Rejection Block (Failed OB) Flip,PRICE_ACTION_SMC,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S188,SMT Divergence (BTC vs ETH Corr Asset),PRICE_ACTION_SMC,1h+4h,OBS_1H+OBS_4H,False,True,1h+4h,False
+S189,Liquidity Void Traversal,PRICE_ACTION_SMC,1h+5m,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S190,Draw on Liquidity via Fibonacci Levels (External Range),PRICE_ACTION_SMC,4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S191,Elder Triple Screen (1d bias / 1h wave / 5m trigger),MULTITIMEFRAME_SESSION,5m+1h+1d,OBS_5M+OBS_1H+OBS_1D,False,True,5m+1h+1d,False
+S192,HTF Bias + LTF SR Trigger,MULTITIMEFRAME_SESSION,5m+1h+4h,OBS_5M+OBS_1H+OBS_4H,False,True,5m+1h+4h,False
+S193,HTF Supply/Demand + LTF CHoCH Entry,MULTITIMEFRAME_SESSION,5m+1h+4h,OBS_5M+OBS_1H+OBS_4H,False,True,5m+1h+4h,False
+S194,"Daily Trend, 4H Pullback, 1H Alligator Entry",MULTITIMEFRAME_SESSION,1h+4h+1d,OBS_1H+OBS_4H+OBS_1D,False,True,1h+4h+1d,False
+S195,London Open Range Breakout (LORB),MULTITIMEFRAME_SESSION,5m+1h,OBS_5M+OBS_1H,False,True,5m+1h,True
+S196,New York Session Momentum Continuation,MULTITIMEFRAME_SESSION,5m+1h,OBS_5M+OBS_1H,False,True,5m+1h,True
+S197,Asia Range Fade (Low Volatility Session),MULTITIMEFRAME_SESSION,5m+1h,OBS_5M+OBS_1H,False,True,5m+1h,True
+S198,Weekend Low-Volatility Range Fade,MULTITIMEFRAME_SESSION,1h+4h,OBS_1H+OBS_4H,False,True,1h+4h,True
+S199,Session Open Drive Continuation,MULTITIMEFRAME_SESSION,5m+1h,OBS_5M+OBS_1H,False,True,5m+1h,True
+S200,Multi-TF EMA Alignment Pullback (All TFs Up),MULTITIMEFRAME_SESSION,5m+1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,False,True,5m+1h+4h+1d,False
+S201,HTF Fibonacci + LTF Pin Confluence,MULTITIMEFRAME_SESSION,1h+1d,OBS_1H+OBS_1D,False,True,1h+1d,False
+S202,"Higher TF Range, Lower TF Breakout Trade",MULTITIMEFRAME_SESSION,1h+1d,OBS_1H+OBS_1D,False,True,1h+1d,False
+S203,Time-of-Day Volatility Window Momentum,MULTITIMEFRAME_SESSION,1h+5m,OBS_5M+OBS_1H,False,True,5m+1h,True
+S204,Weekly Bias / Daily Pullback / Hourly Trigger,MULTITIMEFRAME_SESSION,1d+4h+1h,OBS_1H+OBS_4H+OBS_1D,False,True,1h+4h+1d,False
+S205,Fibonacci Time + Price Confluence MTF,MULTITIMEFRAME_SESSION,4h+1h+1d,OBS_1H+OBS_4H+OBS_1D,False,True,1h+4h+1d,False
+S206,Relative Strength BTC vs Market Proxy Rotation,MULTITIMEFRAME_SESSION,1d+4h,OBS_4H+OBS_1D,False,True,4h+1d,False
+S207,Z-Score Band Reversion (50-bar),MEAN_REVERSION,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S208,Ornstein-Uhlenbeck Band Fade,MEAN_REVERSION,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S209,Variance Ratio Regime Fade,MEAN_REVERSION,1h+4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S210,RSI+Bollinger Double Extreme Fade,MEAN_REVERSION,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S211,VWAP Deviation Fade (Statistical),MEAN_REVERSION,5m+1h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S212,Hurst Exponent Regime Switch,MEAN_REVERSION,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S213,Half-Life Short Momentum Fade,MEAN_REVERSION,5m,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S214,Range Position Fade (Close at Range Edge),MEAN_REVERSION,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S215,"Mean Reversion After Liquidity Sweep (already GEOM, statistical sizing)",MEAN_REVERSION,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S216,Volatility-Risk Premium Fade (VIX-proxy crypto vol spike),MEAN_REVERSION,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S217,Gap Fill (Session/Weekend-proxy Gaps),MEAN_REVERSION,1h,OBS_1H,False,False,,True
+S218,Pullback Depth Distribution Fade (Fib statistical entry),MEAN_REVERSION,4h+1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S219,Funding Rate Contrarian Squeeze Long,DERIVATIVES_MICRO,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S220,Funding Rate Crowded Long Exit/Short Bias,DERIVATIVES_MICRO,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S221,Open Interest Breakout Confirmation,DERIVATIVES_MICRO,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S222,OI Divergence Blow-Off Top,DERIVATIVES_MICRO,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S223,Liquidation Cascade Buy Climax,DERIVATIVES_MICRO,5m+1h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S224,Basis Premium Fade,DERIVATIVES_MICRO,1h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S225,Taker Buy/Sell Ratio Momentum,DERIVATIVES_MICRO,5m+1h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S226,Delta Absorption at Support,DERIVATIVES_MICRO,5m+1h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S227,OI Reset Continuation (Trend Cleanse),DERIVATIVES_MICRO,4h+1d,OBS_4H+OBS_1D,False,True,4h+1d,False
+S228,Funding Normalization Continuation,DERIVATIVES_MICRO,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S229,Long/Short Account Ratio Extremes Fade,DERIVATIVES_MICRO,1h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S230,Premium Index Mean Reversion,DERIVATIVES_MICRO,5m+1h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S231,Wyckoff Accumulation Schematic Long (Phases A-E),CLASSIC_SCHOOLS,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S232,Wyckoff Distribution Schematic Short/Exit,CLASSIC_SCHOOLS,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S233,VSA No Demand Pullback in Uptrend,CLASSIC_SCHOOLS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S234,VSA Selling Climax Reversal,CLASSIC_SCHOOLS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S235,Dow Theory Primary Trend Ride,CLASSIC_SCHOOLS,1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S236,Elliott Impulse Wave Pullback (Heuristic Labels),CLASSIC_SCHOOLS,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S237,Gann Swing + Time Angle Confluence,CLASSIC_SCHOOLS,1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S238,Japanese Candlestick Sake/Legend Patterns (Shooting Star at Top etc.),CLASSIC_SCHOOLS,1d+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S239,Murphy Intermarket Confirmation (Bond/USD Proxy),CLASSIC_SCHOOLS,1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S240,Relative Strength Line Breakout vs Index,CLASSIC_SCHOOLS,1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S241,Seasonality / Calendar Window (Empirical TRAIN only),CLASSIC_SCHOOLS,1d,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False
+S242,Volume Spread Analysis Effort-No-Result at Support,CLASSIC_SCHOOLS,1h+4h,OBS_5M+OBS_1H+OBS_4H+OBS_1D,True,False,,False

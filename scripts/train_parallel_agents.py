@@ -550,13 +550,17 @@ def make_env(
             wc["worker_id"] = env_idx
             if profile:
                 wc.setdefault("profile", profile)
-            return MultiAssetChunkedEnv(
+            native = MultiAssetChunkedEnv(
                 data=preloaded_data,
                 config=config,
                 worker_config=wc,
                 worker_id=env_idx,
                 live_mode=False,
             )
+            if config.get('btc_strict') and config.get('chart_variant')=='D':
+                from adan_trading_bot.training.btc_masked import LegalActions
+                return LegalActions(native)
+            return native
         return _init
 
     env_fns = [_make_single(worker_idx * envs_per_worker + j) for j in range(envs_per_worker)]
@@ -625,6 +629,11 @@ class ADAN_PBT_Worker(_TrainableBase):
           3. No latency simulator: MultiAssetChunkedEnv used directly.
         """
         self.adan_config = config["adan_config"]
+        self.strict_btc = bool(self.adan_config.get('btc_strict'))
+        if self.strict_btc:
+            if not RAY_AVAILABLE or WorldModelPPO is None or ContextualTemporalFusionExtractor is None:
+                raise RuntimeError("Official BTC requires Ray, WorldModelPPO and ADAN extractor")
+            self._qualified = False
         # Support paired worker_config dict (avoids cartesian product bug)
         wc = config.get("worker_config", {})
         self.worker_idx = wc.get("worker_idx", config.get("worker_idx", 0))
@@ -688,7 +697,11 @@ class ADAN_PBT_Worker(_TrainableBase):
                 worker_config=worker_config,
                 worker_id=self.worker_idx,
             )
-            preloaded_data = loader.load_chunk(0)
+            if self.strict_btc:
+                from adan_trading_bot.training.btc_inputs import load_btc
+                preloaded_data = load_btc(loader)
+            else:
+                preloaded_data = loader.load_chunk(0)
             logger.info(
                 f"Worker {self.worker_idx}: ChunkedDataLoader loaded chunk 0 "
                 f"({type(preloaded_data).__name__})"
@@ -700,6 +713,8 @@ class ADAN_PBT_Worker(_TrainableBase):
             )
 
         # 3. Create env with profile
+        if self.strict_btc and not preloaded_data:
+            raise RuntimeError("BTC TRAIN data missing")
         self.vec_env = make_env(
             self.adan_config,
             worker_idx=self.worker_idx,
@@ -732,6 +747,12 @@ class ADAN_PBT_Worker(_TrainableBase):
         # CRITICAL: share the feature extractor between actor and critic.
         # Without this, SB3 instantiates it 3x (shared + pi + vf),
         # tripling memory usage and compute for no benefit.
+        if self.strict_btc:
+            policy_kwargs = dict(features_extractor_class=ContextualTemporalFusionExtractor,
+                                 features_extractor_kwargs=dict(strict_btc=True,context_dim=17,
+                                     features_dim=256,cnn_hidden=128,lstm_hidden=128,
+                                     use_temporal_lstm=True,s1_dim=6,dropout=0.),
+                                 net_arch=[256], activation_fn=nn.ReLU)
         policy_kwargs["share_features_extractor"] = True
 
         # gSDE exploration: initial std ≈ exp(-0.5) ≈ 0.61
@@ -799,7 +820,39 @@ class ADAN_PBT_Worker(_TrainableBase):
         if PPOClass is WorldModelPPO:
             ppo_kwargs["aux_loss_coef"] = 0.1
             logger.info(f"Worker {self.worker_idx}: Using WorldModelPPO with aux_loss_coef=0.1")
+        if self.strict_btc:
+            self.checkpoint_dir = config["btc_output"]
+            ppo_kwargs.update(tensorboard_log=None,verbose=0)
+        if self.strict_btc and self.adan_config.get('chart_variant')=='D':
+            from adan_trading_bot.training.btc_masked import LegalPolicy
+            policy_kwargs.update(share_features_extractor=False)
+            self.learning_rate=5e-5
+            self.ent_coef=.0005
+            ppo_kwargs.update(policy=LegalPolicy,use_sde=False,sde_sample_freq=-1,
+                learning_rate=self.learning_rate,ent_coef=self.ent_coef,
+                n_epochs=5,target_kl=.02,aux_loss_coef=.01)
+            if self.adan_config.get('btc_hierarchical'):
+                from adan_trading_bot.training.btc_hierarchical import HierarchicalPolicy
+                self.gamma=.999
+                self.ent_coef=.003
+                ppo_kwargs.update(policy=HierarchicalPolicy, gamma=self.gamma, gae_lambda=.999,
+                                  n_steps=1000, batch_size=125, normalize_advantage=False,
+                                  vf_coef=50.,ent_coef=self.ent_coef,n_epochs=4)
+                if self.adan_config.get('btc_market'):
+                    from adan_trading_bot.training.btc_market import MarketPolicy
+                    ppo_kwargs.update(policy=MarketPolicy)
+                    if self.adan_config.get('btc_cycle'):
+                        from adan_trading_bot.training.btc_cycle import CyclePolicy
+                        ppo_kwargs.update(policy=CyclePolicy)
         self.model = PPOClass(**ppo_kwargs)
+        if self.strict_btc:
+            self.model.strict_btc = True
+            self.model.btc_observation_schema = 'btc32-v2-' + self.adan_config.get('chart_variant','A')
+            if self.adan_config.get('btc_hierarchical'):
+                self.model.btc_observation_schema = 'btc32-v4-D3' if self.adan_config.get('btc_market') else 'btc32-v3-D2'
+                if self.adan_config.get('btc_cycle'):
+                    from adan_trading_bot.training.btc_cycle import SCHEMA
+                    self.model.btc_observation_schema = SCHEMA
 
         # Callbacks
         self._callbacks = []
@@ -810,7 +863,7 @@ class ADAN_PBT_Worker(_TrainableBase):
         )
         self._callbacks.append(metrics_monitor)
 
-        if PpoStdSafetyCallback is not None:
+        if PpoStdSafetyCallback is not None and self.model.use_sde:
             ppo_safety = PpoStdSafetyCallback(
                 min_log_std=-5.0,
                 max_log_std=2.0,
@@ -827,6 +880,8 @@ class ADAN_PBT_Worker(_TrainableBase):
     def step(self):
         """Run one training iteration (interval_timesteps steps of PPO.learn)."""
         # Apply mutable hyperparameters (PBT perturbs these between iterations)
+        if self.strict_btc and (not self._qualified or self.model.num_timesteps + self.interval_timesteps > 500_000):
+            raise RuntimeError("BTC qualification / budget")
         self.model.learning_rate = self.learning_rate
         self.model.ent_coef = self.ent_coef
         self.model.gamma = self.gamma
@@ -844,6 +899,8 @@ class ADAN_PBT_Worker(_TrainableBase):
             reset_num_timesteps=False,
         )
         self._total_timesteps += self.interval_timesteps
+        if self.strict_btc and self._total_timesteps != self.model.num_timesteps:
+            raise RuntimeError("BTC unexpected rollout count")
 
         # EXPERT FIX: Explicit GC after each iteration to prevent memory accumulation
         # that causes Ray GCS crashes after ~4000 steps (ObjectRef retention + metadata growth)
@@ -871,7 +928,7 @@ class ADAN_PBT_Worker(_TrainableBase):
         steps_since_last_checkpoint = self._total_timesteps - self._last_checkpoint_step
         
         # Save if we've accumulated >= checkpoint_interval steps since last save
-        if steps_since_last_checkpoint >= checkpoint_interval:
+        if not self.strict_btc and steps_since_last_checkpoint >= checkpoint_interval:
             try:
                 checkpoint_dir = os.path.join(
                     self.checkpoint_dir,
@@ -1810,6 +1867,17 @@ if __name__ == "__main__":
                         help="Worker profiles, e.g. --profiles scalper swing "
                              "or --profiles 'scalper,intraday,swing,position'")
 
+    parser.add_argument('--btc-rolling',action='store_true',help='D5 alternating TRAIN months and rolling checks')
+    parser.add_argument('--btc-cycle',action='store_true',help='D4 cycle credit and normalized value loss')
+    parser.add_argument('--btc-market',action='store_true',help='D3 closed-market decisions and net room test')
+    parser.add_argument('--btc-hierarchical', action='store_true', help='D2: joint intent and size on strict BTC D')
+    parser.add_argument('--btc-strict', action='store_true', help='Single official BTC worker, controlled TRAIN only')
+    parser.add_argument('--macro-train-dir', type=str)
+    parser.add_argument('--qualify-only', action='store_true')
+    parser.add_argument('--btc-charts', choices=['A','B','C','D'],default='A',
+                        help='A baseline, B structure, C structure and volatility')
+    parser.add_argument('--btc-calibrate-sde', action='store_true',
+                        help='Opt in to initial gSDE scale calibration on scripted TRAIN inputs')
     args = parser.parse_args()
 
     # Normalize profiles: handle both comma-separated and space-separated
@@ -1819,7 +1887,27 @@ if __name__ == "__main__":
             normalized.extend(p.split(","))
         args.profiles = [x.strip() for x in normalized if x.strip()]
 
-    if args.mode == "sandbox":
+    if args.btc_rolling and (not args.btc_cycle or args.steps>250000):
+        parser.error('D5 requires --btc-cycle and at most 250000 steps')
+    if args.btc_cycle and (not args.btc_market or args.steps>275000):
+        parser.error('D4 requires strict market profile and at most 275000 steps')
+    if args.btc_market and (not args.btc_hierarchical or not 5000<=args.steps<=300000 or args.steps%5000):
+        parser.error('D3 requires hierarchy, 5000-step checkpoints, max 300000')
+    if args.btc_hierarchical and (not args.btc_strict or args.btc_charts!='D' or
+                                   (not args.btc_market and args.steps not in (5000,25000,50000,100000,250000,325000))):
+        parser.error('D2 requires strict D, 325000 steps maximum')
+    if args.btc_strict or args.qualify_only or args.btc_calibrate_sde or args.btc_charts!='A':
+        if not args.btc_strict or args.mode != "heavy" or args.num_samples != 1 or args.envs_per_worker != 1:
+            parser.error("Use --btc-strict --mode heavy --num-samples 1 --envs-per-worker 1")
+        if args.profiles or args.use_subproc or args.resume or args.resume_from or not args.macro_train_dir:
+            parser.error("Use one fresh BTC worker and --macro-train-dir")
+        if args.btc_charts=='D' and (args.btc_calibrate_sde or args.steps>350000):
+            parser.error("D requires the categorical policy and at most 350000 steps")
+        if not args.checkpoint_dir or (not args.btc_hierarchical and args.steps not in ((5000,25000,50000,100000,250000,350000) if args.btc_charts=='D' else (5000,25000,50000,100000,250000,470000,500000))):
+            parser.error("Expected a checkpoint directory and a valid cumulative budget <= 500000")
+        from adan_trading_bot.training.btc_checks import run_checks
+        run_checks(args, ADAN_PBT_Worker)
+    elif args.mode == "sandbox":
         # ─── SANDBOX MODE ───
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
         # steps=None means "read from config.yaml [sandbox.max_training_steps]"

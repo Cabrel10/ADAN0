@@ -240,7 +240,8 @@ class StateBuilder:
         self.features_config = features_config
         # Ne garder que les timeframes qui ont des features définies
         self.timeframes = [
-            tf for tf in ["5m", "1h", "4h"] if tf in self.features_config
+            tf for tf in (["5m","1h","4h","1d"] if kwargs.get("strict_btc") else ["5m","1h","4h"])
+            if tf in self.features_config
         ]
         if not self.timeframes:
             raise ValueError(
@@ -321,7 +322,9 @@ class StateBuilder:
         self._max_scaler_cache_size = 100  # Maximum number of scalers to cache
 
         # 🔧 FIX CRITIQUE: Charger les scalers d'entraînement AVANT l'initialisation
-        self._load_training_scalers()
+        self.strict_btc = kwargs.get("strict_btc", False)
+        if not kwargs.get("strict_btc"):
+            self._load_training_scalers()
         
         # Initialisation des scalers (seulement si pas déjà chargés)
         if not self.scalers or not any(self.scalers.values()):
@@ -1229,6 +1232,12 @@ class StateBuilder:
         arr = df[required].to_numpy()
         return arr  # shape = (n_rows, len(required))
 
+    def add_chart_features(self, obs, store, index, now):
+        """Strict offline only. Each block is selected from its own close clock."""
+        vector, times = store.at(index,now)
+        obs['chart_features'] = vector
+        return times
+
     def build_observation(
         self, current_idx: int, data: Dict[str, Dict[str, pd.DataFrame]],
         portfolio_manager: Any = None,
@@ -1309,7 +1318,11 @@ class StateBuilder:
 
                 # --- Compute relative price features (avoids leakage) ---
                 window_data = window_data.copy()  # avoid SettingWithCopy warnings
-                if "close" in window_data.columns:
+                if getattr(self, "strict_btc", False):
+                    # The input already includes log_return and relative OHLC.
+                    if not set(features).issubset(window_data.columns):
+                        raise ValueError("BTC missing indicator")
+                elif "close" in window_data.columns:
                     close_series = window_data["close"].astype(np.float64)
                     # log-return: ln(close_t / close_{t-1})
                     window_data["log_return"] = np.log(

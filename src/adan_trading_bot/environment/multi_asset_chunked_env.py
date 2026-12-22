@@ -192,6 +192,9 @@ class MultiAssetChunkedEnv(gym.Env):
 
         self.data = data
         self.live_mode = live_mode
+        self._btc_strict = bool((config or {}).get('btc_strict'))
+        if self._btc_strict and (live_mode or data is None):
+            raise ValueError('Official BTC requires offline TRAIN data')
 
         # DIAGNOSTIC: Tracer les instances d'environnement pour identifier les recréations
         import uuid
@@ -1492,6 +1495,7 @@ class MultiAssetChunkedEnv(gym.Env):
         # Initialiser le StateBuilder avec la configuration des timeframes
         from ..data_processing.state_builder import StateBuilder
         self.state_builder = StateBuilder(
+            strict_btc=self._btc_strict,
             features_config=features_config,
             window_sizes=window_sizes,
             include_portfolio_state=True,
@@ -1949,7 +1953,16 @@ class MultiAssetChunkedEnv(gym.Env):
                     dtype=np.float32,
                 )
 
-            portfolio_dim = DEFAULT_PORTFOLIO_STATE_SIZE
+            if self._btc_strict:
+                obs_spaces['s1_plan_scores'] = spaces.Box(-np.inf,np.inf,shape=(6,),dtype=np.float32)
+                if self.config.get('chart_variant','A')!='A':
+                    from ..features.btc_charts import names
+                    width=len(names(self.config['chart_variant']))
+                    if self.config['chart_variant']=='D':
+                        plan_dim=11 if self.config.get('btc_market') else (8 if self.config.get('btc_hierarchical') else 6)
+                        obs_spaces['chart_plan']=spaces.Box(-1.,1.,shape=(plan_dim,),dtype=np.float32)
+                    obs_spaces['chart_features']=spaces.Box(-6.,6.,shape=(width,),dtype=np.float32)
+            portfolio_dim = 32 if self._btc_strict else DEFAULT_PORTFOLIO_STATE_SIZE
             obs_spaces["portfolio_state"] = spaces.Box(
                 low=-np.inf, high=np.inf, shape=(portfolio_dim,), dtype=np.float32
             )
@@ -2150,7 +2163,8 @@ class MultiAssetChunkedEnv(gym.Env):
         if hasattr(self, 'portfolio_manager') and self.portfolio_manager is not None:
             try:
                 # Get current positions before closing
-                if hasattr(self.portfolio_manager, 'positions') and self.portfolio_manager.positions:
+                if (hasattr(self.portfolio_manager, 'positions') and self.portfolio_manager.positions
+                        and (not self._btc_strict or self.portfolio_manager.btc_active)):
                     logger.info(f"[EPISODE_END] Closing {len(self.portfolio_manager.positions)} open position(s) before reset")
                     
                     # Close each position
@@ -2163,12 +2177,17 @@ class MultiAssetChunkedEnv(gym.Env):
                                 self.portfolio_manager.close_position(
                                     asset=asset,
                                     price=_ep_price,
-                                    reason="EPISODE_END"
+                                    reason="EPISODE_END",
+                                    timestamp=self._get_current_timestamp() if self._btc_strict else None
                                 )
                                 logger.info(f"[EPISODE_END] Closed position for {asset}")
                             except Exception as e:
+                                if self._btc_strict:
+                                    raise
                                 logger.warning(f"Failed to close position for {asset}: {e}")
             except Exception as e:
+                if self._btc_strict:
+                    raise
                 logger.warning(f"Error closing positions before reset: {e}")
         
         self.logger.critical(
@@ -2286,7 +2305,11 @@ class MultiAssetChunkedEnv(gym.Env):
         logger.info(
             f"[RESET Worker {getattr(self, 'worker_id', 0)}] Starting new episode - Loading chunk 1/{getattr(self, 'total_chunks', 'unknown')}"
         )
-        self.current_data = self._safe_load_chunk(self.current_chunk_idx)
+        if self._btc_strict:
+            from ..training.btc_inputs import prepare_inputs
+            self.current_data = prepare_inputs(self)
+        else:
+            self.current_data = self._safe_load_chunk(self.current_chunk_idx)
 
         # FIT SCALERS ONCE on first reset (not on every reset)
         # This ensures consistent observation scaling across train/test
@@ -2306,7 +2329,10 @@ class MultiAssetChunkedEnv(gym.Env):
         pass
 
         # Position the step within the chunk to ensure a non-empty observation window
-        self._set_start_step_for_chunk()
+        if self._btc_strict:
+            self.step_in_chunk = 0
+        else:
+            self._set_start_step_for_chunk()
 
         # Get initial observation using the robust _get_initial_observation method
         observation = self._get_initial_observation()
@@ -2693,7 +2719,9 @@ class MultiAssetChunkedEnv(gym.Env):
         self._step_invalid_penalty = 0.0  # Reset per-step penalty
         
         # MEMORY FIX: Clear all growing dicts every 1000 steps to prevent unbounded growth
-        if self.current_step - self._last_trade_ids_cleared_at > 1000:
+        # Single BTC uses bounded per-symbol dictionaries. A periodic purge can
+        # erase an active HOLD_MIN or post-sale wait right before execution.
+        if not self._btc_strict and self.current_step - self._last_trade_ids_cleared_at > 1000:
             self.last_trade_ids.clear()
             self._last_open_step_by_asset.clear()
             self._last_sell_step_by_asset.clear()
@@ -2804,7 +2832,11 @@ class MultiAssetChunkedEnv(gym.Env):
                     self.portfolio_manager._update_equity(_cur_prices)
             except Exception:
                 pass
-            if self._check_drawdown_termination():
+            # The strict transaction closes on the breached mark, in reconcile.
+            if self._btc_strict:
+                if self._btc_dead or self._btc_end:
+                    raise RuntimeError("BTC episode already terminal")
+            elif self._check_drawdown_termination():
                 observation = self._get_observation()
                 info = self._get_info()
                 info["termination_reason"] = "max_drawdown_exceeded"
@@ -2987,7 +3019,7 @@ class MultiAssetChunkedEnv(gym.Env):
             
             try:
                 # Update portfolio with current prices and enforce protection limits
-                if hasattr(self, "portfolio_manager"):
+                if hasattr(self, "portfolio_manager") and not self._btc_strict:
                     positions_before = {
                         k: v.is_open
                         for k, v in self.portfolio_manager.positions.items()
@@ -3141,9 +3173,15 @@ class MultiAssetChunkedEnv(gym.Env):
 
 
             # --- PHASE 1: EXÉCUTION DES TRADES NORMAUX ---
+            if self._btc_strict:
+                from ..training.btc_decisions import decision_input
+                decision_input(self, action, action_threshold)
             realized_pnl, discrete_action, discrete_action_requested = self._execute_trades(
                 action, dbe_modulation, action_threshold, force_trade=False
             )
+            if self._btc_strict:
+                from ..training.btc_checks import reconcile
+                reconcile(self, discrete_action_requested, discrete_action)
 
             # --- PHASE 2: FORCE TRADES DÉSACTIVÉS - MODÈLE AUTONOME ---
             # Le modèle doit apprendre à trader de manière autonome sur toutes les timeframes
@@ -4506,6 +4544,10 @@ class MultiAssetChunkedEnv(gym.Env):
             if self.current_step % 500 == 0:
                 gc.collect()
 
+            if self._btc_strict:
+                from ..training.btc_checks import verify_reward
+                verify_reward(self, reward, info)
+                terminated = bool(terminated or self._btc_dead or self._btc_end)
             return current_observation, float(reward), terminated, truncated, info
 
         except Exception as e:
@@ -4743,6 +4785,8 @@ class MultiAssetChunkedEnv(gym.Env):
 
 
     def _get_current_prices(self) -> Dict[str, float]:
+        if getattr(self, "_btc_strict", False):
+            return {'BTCUSDT': float(self._bars.close.iloc[self._btc_i-1])}
         """
         CORRECTED V3: Retrieve prices with robust indexing and safety net.
         1. Calculates correct index per timeframe.
@@ -4866,6 +4910,8 @@ class MultiAssetChunkedEnv(gym.Env):
         return prices
 
     def _get_execution_prices(self) -> Dict[str, float]:
+        if getattr(self, "_btc_strict", False):
+            return {'BTCUSDT': float(self._bars.open.iloc[self._btc_i])}
         """Audit anomaly #2 — REAL execution prices, no lookahead.
 
         Trading rule (Hedge-Fund grade, no cheat):
@@ -5107,6 +5153,8 @@ class MultiAssetChunkedEnv(gym.Env):
             logger.error(f"Unexpected error writing to log: {str(e)}")
 
     def _get_current_timestamp(self) -> pd.Timestamp:
+        if getattr(self, "_btc_strict", False):
+            return self._bars.index[self._btc_i]
         """Get the current timestamp aligned with the current chunk index."""
         current_idx_in_chunk = getattr(self, "step_in_chunk", self.current_step)
 
@@ -5373,6 +5421,9 @@ class MultiAssetChunkedEnv(gym.Env):
 
 
     def _build_observation(self) -> Dict[str, np.ndarray]:
+        if getattr(self, "_btc_strict", False):
+            from ..training.btc_inputs import closed_observation
+            return closed_observation(self)
         """
         Construit l'observation pour le pas de temps actuel en utilisant le StateBuilder.
         Retourne un dictionnaire de tenseurs, un pour chaque timeframe, plus l'état du portefeuille.
@@ -5523,6 +5574,8 @@ class MultiAssetChunkedEnv(gym.Env):
         return result
 
     def _get_observation(self) -> Dict[str, np.ndarray]:
+        if getattr(self, "_btc_strict", False):
+            return self._build_observation()
         """Construit et retourne l'observation actuelle, en s'assurant que les shapes sont correctes."""
         try:
             obs = self._build_observation()
@@ -5955,6 +6008,8 @@ class MultiAssetChunkedEnv(gym.Env):
         return getattr(self, "current_timeframe_for_trade", "5m")
 
     def _calculate_reward(self, action: np.ndarray, realized_pnl: float) -> float:
+        if getattr(self, "_btc_strict", False):
+            return float(np.log(self.portfolio_manager.equity/self._btc_previous_equity))
         """TIER-BASED CAPITAL PROGRESSION REWARD (Prop Firm Model).
 
         Implements hierarchical tier progression: agent earns bonuses for promotion,
@@ -6904,6 +6959,8 @@ class MultiAssetChunkedEnv(gym.Env):
                         p_hmm = confidence  # save for EV gate
 
                 # Exposition linéaire garantie dans [exp_min, exp_max]
+                if self._btc_strict:
+                    confidence = (confidence + normalized_size) / 2.
                 target_exposure_pct = exp_min_pct + (exp_max_pct - exp_min_pct) * confidence
 
                 # Montant à investir (respecte le minimum de 11$)
@@ -6935,8 +6992,11 @@ class MultiAssetChunkedEnv(gym.Env):
                 # ── SIZE_GATE: Never exceed available cash ──────────
                 # This prevents virtual debt when capital drops below
                 # the minimum notional. If we can't afford $11, we HOLD.
-                if discrete_action == 1:
+                if discrete_action == 1 or self._btc_strict:
                     available_cash_for_sizing = float(self.portfolio_manager.cash)
+                if self._btc_strict and discrete_action != 1:
+                    # An existing position may be sold even with less than 11 USD in cash.
+                    available_cash_for_sizing = max(available_cash_for_sizing, min_order_value)
                 if notional_usd > available_cash_for_sizing:
                     notional_usd = available_cash_for_sizing
                 if notional_usd < min_order_value:
@@ -6978,6 +7038,8 @@ class MultiAssetChunkedEnv(gym.Env):
                             f"notional=${notional_usd:.2f} | cash=${available_cash_for_sizing:.2f}"
                         )
             except Exception as e:
+                if self._btc_strict:
+                    raise
                 self.logger.debug(f"[LINEAR_EXPO] Computation skipped: {e}")
                 exp_limits = tier.get("exposure_range", [70, 90])
                 exp_min_pct = float(exp_limits[0]) / 100.0
@@ -7074,6 +7136,10 @@ class MultiAssetChunkedEnv(gym.Env):
                     break
             if max_steps is None:
                 max_steps = self.config.get("trading_rules", {}).get("max_position_steps", 100)
+            if self._btc_strict:
+                max_steps = 576
+                sl_pct = .02 + .02*normalized_sl
+                tp_pct = sl_pct * (1.5 + 1.5*normalized_tp)
             if is_open and (self.current_step - position.open_step > max_steps):
                 _maxdur_hold = self.current_step - position.open_step
                 _maxdur_exec_src = "open[t+1]" if (_exec_p is not None and _exec_p > 0) else "close[t]_FALLBACK"
@@ -7213,6 +7279,9 @@ class MultiAssetChunkedEnv(gym.Env):
             # ================================================================
             elif discrete_action == 1 and not is_open:
                 self.trade_attempts += 1
+                if self._btc_strict and (not self._btc_valid or
+                        self.portfolio_manager.available_credits(current_timestamp) == 0):
+                    continue
 
                 # ── WAIT post-SELL check ──────────────────────────────────
                 # BUY interdit pendant M steps après un SELL.
@@ -7300,19 +7369,42 @@ class MultiAssetChunkedEnv(gym.Env):
                 # Without this, no trades pass the gate during early training
                 # with synthetic data, and the agent can never learn.
                 # ==============================================================
-                estimated_fees_pct = 0.002  # 0.2% round-trip (0.1% maker + 0.1% taker)
+                estimated_fees_pct = 0.002  # historical default
+                if self._btc_strict:
+                    self._btc_gate += 1
+                    estimated_fees_pct = 2 * (self.portfolio_manager.fee_pct + .0002)
                 if sl_pct > 0:
                     _rr_for_ev = tp_pct / sl_pct
                     p_min_required = (1.0 + estimated_fees_pct / sl_pct) / (1.0 + _rr_for_ev)
                     # Training softener: reduce threshold by 10% during exploration
                     # This allows the agent to learn from actual trade outcomes
                     _is_training = not getattr(self, 'live_mode', False)
-                    if _is_training:
+                    if _is_training and not self._btc_strict:
                         p_min_required *= 0.85  # 15% softer during training
                 else:
                     p_min_required = 0.99  # no SL = reject
 
-                if p_hmm <= p_min_required:
+                if self._btc_strict:
+                    self._btc_record['fee_gate'] = dict(probability=float(p_hmm),
+                        required=float(p_min_required), round_trip=float(estimated_fees_pct),
+                        stop=float(sl_pct), target=float(tp_pct), notional=float(notional_usd))
+                blocked_by_fees=p_hmm <= p_min_required
+                if self._btc_strict and self.config.get('btc_market'):
+                    from ..training.btc_market import gate_receipt
+                    # A raw Box caller may request an unrelated stop or target.
+                    # Reject this request before pricing. The discrete wrapper
+                    # requires the approved plan and fails on any such veto.
+                    z=self._last_observation['chart_plan']
+                    matches=bool(z[5]>.5 and abs(sl_pct-(.03+.01*float(z[0])))<1e-6
+                                 and abs(tp_pct/sl_pct-(2.25+.75*float(z[1])))<1e-5)
+                    receipt=(gate_receipt(self,sl_pct,tp_pct,estimated_fees_pct) if matches else
+                             dict(allowed=False,rejection='plan_mismatch'))
+                    self._btc_record['fee_gate'].update(receipt)
+                    gate=self._btc_record['fee_gate']
+                    gate['hmm_bull']=gate.pop('probability')
+                    gate['binary_threshold_reference']=gate.pop('required')
+                    blocked_by_fees=not receipt['allowed']
+                if blocked_by_fees:
                     self.invalid_trade_attempts += 1
                     self.rejection_reasons["fee_gate"] += 1
                     self._step_invalid_penalty += -_inv_pen_weight
@@ -7330,7 +7422,7 @@ class MultiAssetChunkedEnv(gym.Env):
                 # The Bankrupt Gate checks EQUITY, but we should not open a
                 # trade that leaves us with $0 cash and no room for fees.
                 available_cash = self.portfolio_manager.get_cash()
-                estimated_fees = notional_usd * 0.001  # 0.1% entry fee
+                estimated_fees = notional_usd * (self.portfolio_manager.fee_pct if self._btc_strict else .001)
                 cash_after_trade = available_cash - notional_usd - estimated_fees
                 
                 if notional_usd < min_order_value or available_cash < (notional_usd + estimated_fees):
@@ -7351,6 +7443,8 @@ class MultiAssetChunkedEnv(gym.Env):
                 receipt = None
                 try:
                     buy_price = price * (1.0 + SLIPPAGE_BPS / 10000.0) if price else price
+                    if self._btc_strict:
+                        size_in_asset = notional_usd / buy_price
                     receipt = self.portfolio_manager.open_position(
                         asset=asset.upper(), price=buy_price, size=size_in_asset,
                         stop_loss_pct=float(sl_pct), take_profit_pct=float(tp_pct),
@@ -7360,6 +7454,8 @@ class MultiAssetChunkedEnv(gym.Env):
                         current_step=self.current_step, risk_horizon=0.0,
                     )
                 except Exception as open_err:
+                    if self._btc_strict:
+                        raise
                     self.logger.error(f"[OPEN_ERROR] {asset}: {open_err}", exc_info=True)
 
                 if receipt:

@@ -908,12 +908,13 @@ class ContextualTemporalFusionExtractor(BaseFeaturesExtractor):
         use_temporal_lstm: bool = False,
         lstm_hidden: int = 128,
         s1_dim: int = 6,
+        strict_btc: bool = False,
     ) -> None:
         super().__init__(observation_space, features_dim)
 
         # ---- discover available keys ----
         self.timeframe_keys = [
-            k for k in self.STRICT_TIMEFRAME_KEYS
+            k for k in (self.STRICT_TIMEFRAME_KEYS + (("1d",) if strict_btc else ()))
             if k in observation_space.spaces
         ]
         assert len(self.timeframe_keys) > 0, (
@@ -965,6 +966,8 @@ class ContextualTemporalFusionExtractor(BaseFeaturesExtractor):
         # ---- Per-timeframe CNN encoders ----
         self.cnn_layers = nn.ModuleDict()
         for tf in self.timeframe_keys:
+            if strict_btc and tf == "5m" and self.use_temporal_lstm:
+                continue  # The active branch is temporal_cnn -> temporal_lstm.
             self.cnn_layers[tf] = nn.Sequential(
                 nn.Conv1d(n_features, 64, kernel_size=3, padding=1),
                 nn.BatchNorm1d(64),
@@ -978,6 +981,8 @@ class ContextualTemporalFusionExtractor(BaseFeaturesExtractor):
 
         # ---- Hierarchical cross-attention ----
         # 5m = Query, [1h, 4h] = Key/Value
+        self.market_recent = ('chart_plan' in observation_space.spaces and
+                              observation_space.spaces['chart_plan'].shape==(11,))
         self.cross_attention = HierarchicalCrossAttention(
             embed_dim=cnn_hidden,
             num_heads=4,
@@ -1020,6 +1025,21 @@ class ContextualTemporalFusionExtractor(BaseFeaturesExtractor):
 
         # ---- Final fusion head ----
         fusion_in = cnn_hidden + 64 + 32 + 32  # cross-attn + portfolio + context + S1
+        if 'chart_features' in observation_space.spaces:
+            width=observation_space.spaces['chart_features'].shape[0]
+            if 'chart_plan' in observation_space.spaces:
+                from ..training.btc_perception import ChartAdapter
+                self.chart_proj=ChartAdapter()
+                plan_width=observation_space.spaces['chart_plan'].shape[0]
+                self.plan_proj=nn.Sequential(nn.Linear(plan_width+32+17,64),nn.SiLU(),nn.Linear(64,64))
+                # GroupNorm has the same semantics at collection and update time.
+                for parent in [self.temporal_cnn,*self.cnn_layers.values()]:
+                    for j,m in enumerate(parent):
+                        if isinstance(m,nn.BatchNorm1d):
+                            parent[j]=nn.GroupNorm(8,m.num_features)
+            else:
+                self.chart_proj = nn.Sequential(nn.Linear(width,64), nn.LayerNorm(64),nn.SiLU())
+            fusion_in += 64
         self.fusion = nn.Sequential(
             nn.Linear(fusion_in, 512),
             nn.LayerNorm(512),
@@ -1044,7 +1064,7 @@ class ContextualTemporalFusionExtractor(BaseFeaturesExtractor):
         self.forward_predictor = nn.Sequential(
             nn.Linear(features_dim, 128),
             nn.ReLU(inplace=True),
-            nn.Linear(128, 1),  # scalar: predicted log-return
+            nn.Linear(128,4 if hasattr(self,'plan_proj') else 1),  # D: return, high, low, Arena
         )
         # Cache for the auxiliary loss computation
         self._last_aux_prediction: th.Tensor | None = None
@@ -1087,7 +1107,13 @@ class ContextualTemporalFusionExtractor(BaseFeaturesExtractor):
                 _, (hidden, _) = self.temporal_lstm(temporal)
                 tf_embeddings[tf] = hidden[-1]                 # [B, lstm_hidden]
             else:
-                tf_embeddings[tf] = self.cnn_layers[tf](x)     # [B, cnn_hidden]
+                if self.market_recent:
+                    # Keep the latest local response alongside the average window.
+                    cnn=self.cnn_layers[tf]
+                    local=cnn[:-2](x)
+                    tf_embeddings[tf]=.5*(local.mean(-1)+local[:,:,-1])
+                else:
+                    tf_embeddings[tf] = self.cnn_layers[tf](x)     # [B, cnn_hidden]
 
         # 2. Hierarchical cross-attention
         #    Query = fastest timeframe (5m), KV = slower (1h, 4h)
@@ -1143,6 +1169,15 @@ class ContextualTemporalFusionExtractor(BaseFeaturesExtractor):
                 dtype=modulated.dtype,
             )
         fused = th.cat([modulated, portfolio_emb, context_emb, s1_emb], dim=1)
+        if hasattr(self, 'chart_proj'):
+            charts = observations['chart_features'].to(dtype=th.float32)
+            if charts.dim()==1:
+                charts=charts.unsqueeze(0)
+            chart=self.chart_proj(charts)
+            if hasattr(self,'plan_proj'):
+                plan=observations['chart_plan'].float()
+                chart=chart*(1+self.plan_proj(th.cat([plan,s1_emb,context],1)).tanh())
+            fused=th.cat([fused,chart],dim=1)
         features = self.fusion(fused)
 
         # 8. Auxiliary next-return prediction head (MSE regularizer, NOT a world model).
@@ -1269,6 +1304,18 @@ try:
             When ``anchor_lambda == 0`` the added term is identically zero, so the
             update is bit-identical to vanilla PPO (safe default / A-B control).
             """
+            if hasattr(self.policy, 'masked'):
+                from ..training.btc_masked import auxiliary
+                if hasattr(self.policy,'timing') or hasattr(self.policy,'response'):
+                    from ..training.btc_hierarchical import actor_advantages
+                    self.rollout_buffer.advantages[:,0]=actor_advantages(self.rollout_buffer)
+                super().train()
+                if hasattr(self.policy,'base_response'):
+                    from ..training.btc_cycle import isolated_auxiliary
+                    isolated_auxiliary(self)
+                else:
+                    auxiliary(self)
+                return
             # ---- SB3 2.8.0 PPO.train() faithful body -----------------------
             self.policy.set_training_mode(True)
             self._update_learning_rate(self.policy.optimizer)
@@ -1479,79 +1526,82 @@ try:
             )
 
             # ================================================================
-            # V17 #2 REWARD-BY-ACTION AUDIT
-            # Slice the rollout rewards by the executed a0 direction so we can
-            # see WHICH action the reward actually pays. Answers the expert's
-            # question "is HOLD the only non-negative action?".
-            # ================================================================
-            _rew_mean = _rew_med = _rew_std = float("nan")
-            _rew_buy = _rew_sell = _rew_hold = float("nan")
-            try:
-                _rew = _np.asarray(self.rollout_buffer.rewards).flatten()
-                _act = _np.asarray(self.rollout_buffer.actions)
-                _a0 = _act[:, 0].flatten() if _act.ndim > 1 else _act.flatten()
-                _n = min(len(_rew), len(_a0))
-                _rew, _a0 = _rew[:_n], _a0[:_n]
-                if _n > 0:
-                    _rew_mean = float(_np.mean(_rew))
-                    _rew_med = float(_np.median(_rew))
-                    _rew_std = float(_np.std(_rew))
-                    _buy_m = _a0 > 0.10
-                    _sell_m = _a0 < -0.10
-                    _hold_m = ~(_buy_m | _sell_m)
-                    if _buy_m.any():
-                        _rew_buy = float(_np.mean(_rew[_buy_m]))
-                    if _sell_m.any():
-                        _rew_sell = float(_np.mean(_rew[_sell_m]))
-                    if _hold_m.any():
-                        _rew_hold = float(_np.mean(_rew[_hold_m]))
-                    self.logger.record("diag/reward_mean", _rew_mean)
-                    self.logger.record("diag/reward_median", _rew_med)
-                    self.logger.record("diag/reward_std", _rew_std)
-                    self.logger.record("diag/reward_BUY", _rew_buy)
-                    self.logger.record("diag/reward_SELL", _rew_sell)
-                    self.logger.record("diag/reward_HOLD", _rew_hold)
-            except Exception:
-                pass
+            # Strict BTC uses actual execution labels at rollout end. The
+            # historical 0.10 and tanh proxy does not describe this policy.
+            if not getattr(self, "strict_btc", False):
+                # V17 #2 REWARD-BY-ACTION AUDIT
+                # Slice the rollout rewards by the executed a0 direction so we can
+                # see WHICH action the reward actually pays. Answers the expert's
+                # question "is HOLD the only non-negative action?".
+                # ================================================================
+                _rew_mean = _rew_med = _rew_std = float("nan")
+                _rew_buy = _rew_sell = _rew_hold = float("nan")
+                try:
+                    _rew = _np.asarray(self.rollout_buffer.rewards).flatten()
+                    _act = _np.asarray(self.rollout_buffer.actions)
+                    _a0 = _act[:, 0].flatten() if _act.ndim > 1 else _act.flatten()
+                    _n = min(len(_rew), len(_a0))
+                    _rew, _a0 = _rew[:_n], _a0[:_n]
+                    if _n > 0:
+                        _rew_mean = float(_np.mean(_rew))
+                        _rew_med = float(_np.median(_rew))
+                        _rew_std = float(_np.std(_rew))
+                        _buy_m = _a0 > 0.10
+                        _sell_m = _a0 < -0.10
+                        _hold_m = ~(_buy_m | _sell_m)
+                        if _buy_m.any():
+                            _rew_buy = float(_np.mean(_rew[_buy_m]))
+                        if _sell_m.any():
+                            _rew_sell = float(_np.mean(_rew[_sell_m]))
+                        if _hold_m.any():
+                            _rew_hold = float(_np.mean(_rew[_hold_m]))
+                        self.logger.record("diag/reward_mean", _rew_mean)
+                        self.logger.record("diag/reward_median", _rew_med)
+                        self.logger.record("diag/reward_std", _rew_std)
+                        self.logger.record("diag/reward_BUY", _rew_buy)
+                        self.logger.record("diag/reward_SELL", _rew_sell)
+                        self.logger.record("diag/reward_HOLD", _rew_hold)
+                except Exception:
+                    pass
 
-            # ================================================================
-            # V17 #4 MU-DISTRIBUTION STAGES
-            # mu_pre -> tanh(mu) -> sampled. det_pct_{BUY,SELL} = fraction of
-            # tanh(mu) crossing the 0.10 deadband (deterministic tradeability).
-            # ================================================================
-            _mu_pre_m = _mu_pre_s = _tanh_m = _samp_m = _samp_s = float("nan")
-            _det_buy = _det_sell = float("nan")
-            try:
-                if mu_pre_batch:
-                    _mp = _torch.cat(mu_pre_batch).numpy()
-                    _tm = _torch.cat(tanh_mu_batch).numpy()
-                    _sp = _torch.cat(sampled_batch).numpy()
-                    _mu_pre_m = float(_np.mean(_mp)); _mu_pre_s = float(_np.std(_mp))
-                    _tanh_m = float(_np.mean(_tm))
-                    _samp_m = float(_np.mean(_sp)); _samp_s = float(_np.std(_sp))
-                    _det_buy = float(_np.mean(_tm > 0.10))
-                    _det_sell = float(_np.mean(_tm < -0.10))
-                    self.logger.record("diag/mu_pre_mean", _mu_pre_m)
-                    self.logger.record("diag/mu_pre_std", _mu_pre_s)
-                    self.logger.record("diag/tanh_mu_mean", _tanh_m)
-                    self.logger.record("diag/sampled_mean", _samp_m)
-                    self.logger.record("diag/sampled_std", _samp_s)
-                    self.logger.record("diag/det_pct_BUY", _det_buy)
-                    self.logger.record("diag/det_pct_SELL", _det_sell)
-            except Exception:
-                pass
+                # ================================================================
+                # V17 #4 MU-DISTRIBUTION STAGES
+                # mu_pre -> tanh(mu) -> sampled. det_pct_{BUY,SELL} = fraction of
+                # tanh(mu) crossing the 0.10 deadband (deterministic tradeability).
+                # ================================================================
+                _mu_pre_m = _mu_pre_s = _tanh_m = _samp_m = _samp_s = float("nan")
+                _det_buy = _det_sell = float("nan")
+                try:
+                    if mu_pre_batch:
+                        _mp = _torch.cat(mu_pre_batch).numpy()
+                        _tm = _torch.cat(tanh_mu_batch).numpy()
+                        _sp = _torch.cat(sampled_batch).numpy()
+                        _mu_pre_m = float(_np.mean(_mp)); _mu_pre_s = float(_np.std(_mp))
+                        _tanh_m = float(_np.mean(_tm))
+                        _samp_m = float(_np.mean(_sp)); _samp_s = float(_np.std(_sp))
+                        _det_buy = float(_np.mean(_tm > 0.10))
+                        _det_sell = float(_np.mean(_tm < -0.10))
+                        self.logger.record("diag/mu_pre_mean", _mu_pre_m)
+                        self.logger.record("diag/mu_pre_std", _mu_pre_s)
+                        self.logger.record("diag/tanh_mu_mean", _tanh_m)
+                        self.logger.record("diag/sampled_mean", _samp_m)
+                        self.logger.record("diag/sampled_std", _samp_s)
+                        self.logger.record("diag/det_pct_BUY", _det_buy)
+                        self.logger.record("diag/det_pct_SELL", _det_sell)
+                except Exception:
+                    pass
 
-            print(
-                "[V17_MEASURE] rew(m=%.4f med=%.4f s=%.4f) rBUY=%.4f rSELL=%.4f "
-                "rHOLD=%.4f | mu_pre(m=%.4f s=%.4f) tanh=%.4f samp(m=%.4f s=%.4f) "
-                "| det%%BUY=%.3f det%%SELL=%.3f"
-                % (
-                    _rew_mean, _rew_med, _rew_std, _rew_buy, _rew_sell, _rew_hold,
-                    _mu_pre_m, _mu_pre_s, _tanh_m, _samp_m, _samp_s,
-                    _det_buy, _det_sell,
-                ),
-                flush=True,
-            )
+                print(
+                    "[V17_MEASURE] rew(m=%.4f med=%.4f s=%.4f) rBUY=%.4f rSELL=%.4f "
+                    "rHOLD=%.4f | mu_pre(m=%.4f s=%.4f) tanh=%.4f samp(m=%.4f s=%.4f) "
+                    "| det%%BUY=%.3f det%%SELL=%.3f"
+                    % (
+                        _rew_mean, _rew_med, _rew_std, _rew_buy, _rew_sell, _rew_hold,
+                        _mu_pre_m, _mu_pre_s, _tanh_m, _samp_m, _samp_s,
+                        _det_buy, _det_sell,
+                    ),
+                    flush=True,
+                )
 
             # ---- 2. Auxiliary next-return MSE gradient step (unchanged) -----
             # V15: skip entirely when coef==0 so the anchor diagnosis is not
@@ -1597,6 +1647,8 @@ try:
                     break
 
             except Exception as e:
+                if getattr(self, "strict_btc", False):
+                    raise
                 logger.debug(f"Auxiliary loss step skipped: {e}")
 
     WORLD_MODEL_PPO_AVAILABLE = True

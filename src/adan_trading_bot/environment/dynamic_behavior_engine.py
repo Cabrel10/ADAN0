@@ -91,9 +91,10 @@ class DynamicBehaviorEngine:
         self._macro_df: Optional[Any] = None  # pd.DataFrame, daily, tz-naive
         self._oracle_btc_history: list = []   # rolling daily BTC closes (anti-lookahead)
         self._current_timestamp: Optional[Any] = None  # pd.Timestamp, set by env
-        self._load_oracle()
-        self._load_macro_data()
-        self._load_btc_daily_history()  # Audit anomaly #1: oracle online from step 1
+        if not self.config.get("btc_strict"):
+            self._load_oracle()
+            self._load_macro_data()
+            self._load_btc_daily_history()  # Audit anomaly #1: oracle online from step 1
 
         # The production config is the single source of truth for the HMM
         # lifecycle. Module constants remain safe defaults for older configs.
@@ -896,6 +897,26 @@ class DynamicBehaviorEngine:
         Falls back to uniform [1/3, 1/3, 1/3] until the oracle is loadable
         AND we have ≥11 BTC daily closes AND the macro file is present.
         """
+        if self.config.get("btc_strict"):
+            from adan_trading_bot.training.btc_inputs import require
+            import pandas as pd
+            asof = pd.Timestamp(self._current_timestamp).normalize() - pd.Timedelta(days=1)
+            if getattr(self, "_oracle_asof", None) != asof:
+                history = self._btc_train.loc[:asof].tail(21)
+                require(len(history) == 21 and history.index[-1] == asof, 'BTC daily chronology')
+                rets = np.diff(np.log(history.to_numpy()))
+                vector = [np.log(history.iloc[-1]/history.iloc[-1-k]) for k in (1,5,10)]
+                vector.extend([rets[-k:].std(ddof=1) for k in (5,20)])
+                for col in ('spy','dxy','gold','vix'):
+                    quotes = self._macro_df.loc[:asof,col].tail(6)
+                    vector.extend(np.log(quotes.iloc[-1]/quotes.iloc[-1-k]) for k in (1,5))
+                require(len(vector)==13 and np.isfinite(vector).all(), 'invalid Oracle input')
+                probs = self._oracle.predict_proba_safe(np.array(vector))
+                require(np.isfinite(probs).all() and np.isclose(probs.sum(),1) and
+                        not np.allclose(probs,1/3), 'Oracle fallback')
+                self._oracle_probs_cache = probs
+                self._oracle_asof = asof
+            return self._oracle_probs_cache.copy()
         ORACLE_REFRESH_STEPS = 100
         buffer_len = len(self._hmm_obs_buffer) if hasattr(self, "_hmm_obs_buffer") and self._hmm_obs_buffer else 0
         steps_since_update = buffer_len - getattr(self, "_oracle_last_update_buflen", -ORACLE_REFRESH_STEPS)

@@ -300,6 +300,13 @@ class PortfolioManager:
         self.portfolio_value = self.initial_equity
         self.current_value = self.initial_equity # AJOUT POUR LA SÉCURITÉ
         self.current_step = 0  # Synced by env before get_state_vector()
+        if self.config.get('btc_strict'):
+            self.btc_credits = []
+            self.btc_active = False
+            self.btc_fees = 0.
+            self.btc_exits = []
+            self.btc_wins = 0
+            self.btc_gain = self.btc_loss = 0.
 
         # C8: Realized-only equity tracking (excludes unrealized P&L)
         self.total_realized_pnl = 0.0
@@ -555,6 +562,11 @@ class PortfolioManager:
         if normalized is not None:
             self._last_market_timestamp = normalized
 
+    def available_credits(self, timestamp):
+        from datetime import timedelta
+        self.btc_credits = [t for t in self.btc_credits if timestamp < t + timedelta(hours=48)]
+        return 3 - len(self.btc_credits) - int(self.btc_active)
+
     def open_position(
         self,
         asset: str,
@@ -670,6 +682,8 @@ class PortfolioManager:
         except Exception:
             min_trade_value = 11.0
 
+        if self.config.get('btc_strict') and self.available_credits(timestamp) <= 0:
+            return None
         if cost < max(0.0, min_trade_value):
             logger.warning(
                 f"[OPEN GUARD] Taille de position trop faible pour {asset}: {cost:.2f} USDT. Minimum requis: {min_trade_value:.1f} USDT. Rejet."
@@ -821,6 +835,9 @@ class PortfolioManager:
             return None
         # Débit du coût + frais
         self.cash -= required_cash
+        if self.config.get('btc_strict'):
+            self.btc_active = True
+            self.btc_fees += entry_fee
         position.current_price = price
         self._update_equity(current_prices)
         self.log_info(
@@ -1013,6 +1030,17 @@ class PortfolioManager:
         if self.realized_equity > self.peak_realized_equity:
             self.peak_realized_equity = self.realized_equity
 
+        if self.config.get('btc_strict'):
+            if not self.btc_active or timestamp is None:
+                raise RuntimeError("BTC credit ledger mismatch on exit")
+            self.btc_active = False
+            self.btc_credits.append(timestamp)
+            self.btc_fees += exit_fee
+            self.btc_exits.append(log_entry.copy())
+            net_result = float(log_entry['pnl_net'])
+            self.btc_wins += int(net_result > 0)
+            self.btc_gain += max(net_result, 0.)
+            self.btc_loss += max(-net_result, 0.)
         log_entry["equity"] = self.equity
         log_entry["realized_equity"] = self.realized_equity
 
@@ -1080,6 +1108,12 @@ class PortfolioManager:
             # INTRA-CANDLE EXECUTION ORDER FIX
             # If both SL and TP are triggered in the same candle, determine which hit first
             # based on distance from entry price (probabilistic approach)
+            if self.config.get("btc_strict"):
+                if sl_triggered:
+                    sl_price = min(sl_price, self.btc_open_price) * (1 - .0002)
+                    tp_triggered = False
+                elif tp_triggered:
+                    tp_price *= (1 - .0002)
             if sl_triggered and tp_triggered:
                 # Distance to SL vs Distance to TP
                 dist_to_sl = abs(position.entry_price - sl_price)
@@ -1167,7 +1201,15 @@ class PortfolioManager:
             )
 
             current_duration = current_step - position.open_step
-            is_overstay = current_duration > max_duration
+            if self.config.get("btc_strict"):
+                price *= (1 - .0002)
+                # Count actual elapsed time even across a missing TRAIN interval.
+                elapsed = (self._last_market_timestamp - position.opened_at).total_seconds()
+                if elapsed < 0 or elapsed > 48*3600:
+                    raise ValueError("BTC duration outside observed market clock")
+                is_overstay = elapsed == 48*3600
+            else:
+                is_overstay = current_duration > max_duration
 
             if is_overstay:
                 self.log_info(
@@ -1278,6 +1320,14 @@ class PortfolioManager:
             profit_factor = np.clip(metrics.get("profit_factor", 0.0), 0.0, 5.0) / 5.0
 
             # 10 features de base — TOUT en ratios stationnaires
+            if self.config.get("btc_strict"):
+                # One slot in this contract. Use audited net receipts, not the
+                # legacy metric (which may be either a percent or a ratio).
+                max_positions = 1
+                open_count = int(self.btc_active)
+                win_rate = self.btc_wins / max(1, len(self.btc_exits))
+                profit_factor = (min(1., self.btc_gain / self.btc_loss / 5.)
+                                 if self.btc_loss else float(self.btc_gain > 0))
             state = [
                 np.clip(cash / init_cap, 0.0, 10.0),                           # [0] cash_ratio
                 np.clip(total_value / init_cap, 0.0, 10.0),                     # [1] value_ratio
@@ -1534,6 +1584,8 @@ class PortfolioManager:
                 target_tier_index = 0
                 target_tier = capital_tiers[0]
                 
+            if self.config.get("btc_strict"):
+                return target_tier
             curr_index = getattr(self, "_current_tier_index", -1)
             
             if curr_index == -1:
